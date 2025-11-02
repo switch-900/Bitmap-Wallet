@@ -1,0 +1,34 @@
+{
+    "name": "bitmapwallet",
+    "version": "0.1.0",
+    "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
+    "main": "src/index.ts",
+    "sideEffects": true,
+    "scripts": {
+        "start": "webpack serve --open --config webpack.config.js",
+        "build:watch": "webpack --mode development --watch",
+        "build": "webpack --mode production",
+        "package": "powershell.exe -NoProfile -NonInteractive -Command '$zip=\"release\\BitmapWallet.zip\"; Remove-Item -Recurse -Force release -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path release -Force | Out-Null; if (Test-Path $zip) { Remove-Item $zip -Force }; Compress-Archive -Path manifest.json,public,dist -DestinationPath $zip -Force; Write-Host \"Zipped to $zip\"'"
+    },
+    "dependencies": {
+        "@bitcoinerlab/secp256k1": "^1.2.0",
+        "bip32": "^3.0.2",
+        "bip39": "^3.0.4",
+        "bitcoinjs-lib": "^6.1.0",
+        "process": "^0.11.10",
+        "react": "^18.0.0",
+        "react-dom": "^18.0.0",
+        "stream-browserify": "^3.0.0"
+    },
+    "devDependencies": {
+        "@types/chrome": "^0.1.27",
+        "@types/react": "^19.2.2",
+        "@types/react-dom": "^19.2.2",
+        "terser-webpack-plugin": "^5.3.14",
+        "ts-loader": "^9.0.0",
+        "typescript": "^5.0.0",
+        "webpack": "^5.0.0",
+        "webpack-cli": "^6.0.1",
+        "webpack-dev-server": "^5.2.2"
+    }
+}

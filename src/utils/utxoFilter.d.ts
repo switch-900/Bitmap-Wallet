@@ -1,0 +1,14 @@
+export function filterSpendableUtxos(utxos: any[], progressCallback?: Function): Promise<any>;
+export function checkUtxoForAssets(txid: string, vout: number, utxoValue?: number): Promise<any>;
+export function getCachedUtxoResult(address: string): any;
+export function setCachedUtxoResult(address: string, result: any): void;
+export function analyzeTransaction(txHex: string): any;
+export function analyzeSatRanges(satRanges: any[], analyzeAll?: boolean): any;
+export function calculateSatRarity(satNumber: number): any;
+export function getSpendableUtxos(address: string, minValue?: number, options?: any): Promise<any>;
+export function parseUtxosFromMempool(json: string): any[];
+export function selectUtxosForAmount(spendable: any[], required: number): any;
+export function getMempoolUtxoUrl(address: string): string;
+export function isValidBitcoinAddress(addr: string): boolean;
+export function bumpSessionCacheNamespace(tag?: string): void;
+export function setDebugLogging(enabled: boolean): void;

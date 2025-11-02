@@ -1,0 +1,671 @@
+/**
+ * Legacy psbt.ts - Re-exports from modular structure
+ * 
+ * This file maintains backward compatibility while the new modular structure lives in ./psbt/
+ * All exports are forwarded from the new modules:
+ * - ./psbt/types.ts - Core types
+ * - ./psbt/keys.ts - Key derivation & signing
+ * - ./psbt/core.ts - Core PSBT builder
+ * - ./psbt/builders.ts - BTC send builders
+ * - ./psbt/assets.ts - Asset send builders (NEW!)
+ * - ./psbt/signing.ts - Signing functions
+ * - ./psbt/finalize.ts - Finalization & broadcasting
+ */
+
+// Re-export everything from the new modular structure
+export * from './psbt';
+
+export function deriveTaprootKeypairFromSeed(seed: Buffer, accountIndex = 0, networkName: NetworkName = 'mainnet') {
+  const bip32Factory = (bip32 as any).BIP32Factory(ecc);
+  const root = bip32Factory.fromSeed(seed);
+  const coinType = networkName === 'testnet' ? 1 : 0;
+  const node = root.derivePath(`m/86'/${coinType}'/${accountIndex}'/0/0`);
+  const xOnlyPubkey = node.publicKey.slice(1, 33);
+  return { node, xOnlyPubkey };
+}
+
+export function p2trOutputForNode(node: any, networkName: NetworkName = 'mainnet'): { script: Buffer; address: string } {
+  const network = getNetwork(networkName);
+  const xOnly = node.publicKey.slice(1, 33);
+  const p2tr = bitcoin.payments.p2tr({ internalPubkey: xOnly, network });
+  if (!p2tr.output || !p2tr.address) throw new Error('Failed to compute p2tr output');
+  return { script: p2tr.output, address: p2tr.address };
+}
+
+export function pickSigningNodeForPsbt(
+  psbt: bitcoin.Psbt,
+  seed: Buffer,
+  networkName: NetworkName,
+  candidateIndexes: number[]
+): { node: any; accountIndex: number; matched: boolean; expectedAddress: string } {
+  const bip32Factory = (bip32 as any).BIP32Factory(ecc);
+  const root = bip32Factory.fromSeed(seed);
+  const coinType = networkName === 'testnet' ? 1 : 0;
+  // collect witnessUtxo scripts from PSBT inputs
+  const inputs: any[] = (psbt as any).data?.inputs || [];
+  const witnessScripts: Buffer[] = inputs
+    .map((i: any) => i?.witnessUtxo?.script)
+    .filter((b: any) => Buffer.isBuffer(b));
+
+  // Prefer derivation metadata when present: try to derive the exact node from tapBip32Derivation.path
+  for (const inp of inputs) {
+    const tbd: Array<any> = Array.isArray(inp?.tapBip32Derivation) ? inp.tapBip32Derivation : [];
+    for (const d of tbd) {
+      const path: string | undefined = typeof d?.path === 'string' ? d.path : undefined;
+      if (!path || !path.startsWith('m/')) continue;
+      try {
+        const node = root.derivePath(path);
+        const { script, address } = p2trOutputForNode(node, networkName);
+        if (witnessScripts.some(ws => ws?.equals(script))) {
+          // Try to parse account index m/86'/{coin}'/{account}'/...
+          let acct = -1;
+          const m = path.match(/^m\/86'\/\d+'\/(\d+)'\//);
+          if (m && m[1]) acct = Number(m[1]);
+          return { node, accountIndex: acct, matched: true, expectedAddress: address };
+        }
+      } catch {}
+    }
+  }
+
+  let best: { node: any; idx: number; matches: number; address: string } | null = null;
+  for (const idx of candidateIndexes) {
+    const node = root.derivePath(`m/86'/${coinType}'/${idx}'/0/0`);
+    const { script, address } = p2trOutputForNode(node, networkName);
+    const matches = witnessScripts.filter((ws) => ws?.equals(script)).length;
+    if (!best || matches > best.matches) best = { node, idx, matches, address };
+  }
+  if (best) {
+    return { node: best.node, accountIndex: best.idx, matched: best.matches > 0, expectedAddress: best.address };
+  }
+  // Fallback to first candidate if none provided
+  const fallbackIdx = candidateIndexes[0] ?? 0;
+  const { node } = deriveTaprootKeypairFromSeed(seed, fallbackIdx, networkName);
+  const { address } = p2trOutputForNode(node, networkName);
+  return { node, accountIndex: fallbackIdx, matched: false, expectedAddress: address };
+}
+
+export interface SpendInput {
+  txid: string;
+  vout: number;
+  value?: number; // sats; optional if we fetch tx
+  scriptPubKey?: string; // hex; optional if we fetch tx
+}
+
+export interface SpendOutput {
+  address: string;
+  value: number; // sats
+}
+
+export interface BuildPsbtOptions {
+  network?: NetworkName;
+  tapInternalKey?: Buffer; // x-only pubkey
+}
+
+export async function buildPsbt(inputs: SpendInput[], outputs: SpendOutput[], opts: BuildPsbtOptions = {}) {
+  const network = getNetwork(opts.network || 'mainnet');
+  const psbt = new bitcoin.Psbt({ network });
+
+  for (const input of inputs) {
+    let script = input.scriptPubKey;
+    let value = input.value;
+    if (!script || typeof value !== 'number') {
+      const tx = await fetchTx(input.txid);
+      const vout = tx.vout?.[input.vout] || tx.outputs?.[input.vout] || tx.out?.[input.vout];
+      if (!vout) throw new Error(`Missing vout ${input.vout} for tx ${input.txid}`);
+      // mempool returns { value: number (sats)?, scriptpubkey }
+      if (typeof vout.value === 'number') value = vout.value;
+      else if (typeof vout.satoshi === 'number') value = vout.satoshi; // some APIs
+      else if (typeof vout.value === 'string') {
+        value = vout.value.includes('.') ? Math.round(parseFloat(vout.value) * 1e8) : Number(vout.value);
+      }
+      script = vout.scriptpubkey || vout.script || vout.scriptPubKey?.hex;
+      if (!script || typeof value !== 'number') throw new Error('Cannot resolve script/value for input');
+    }
+
+    const witnessUtxo = {
+      script: Buffer.from(script, 'hex'),
+      value: value as number,
+    };
+
+    const addInput: any = {
+      hash: input.txid,
+      index: input.vout,
+      witnessUtxo,
+    };
+    if (opts.tapInternalKey) addInput.tapInternalKey = opts.tapInternalKey;
+    psbt.addInput(addInput);
+  }
+
+  for (const out of outputs) {
+    // Validate address matches network before adding output
+    try {
+      bitcoin.address.toOutputScript(out.address, network);
+    } catch (e) {
+      throw new Error(`Address ${out.address} not valid for ${opts.network || 'mainnet'}`);
+    }
+    psbt.addOutput({ address: out.address, value: out.value });
+  }
+
+  return psbt;
+}
+
+function detectNetworkFromAddress(addr: string): NetworkName {
+  const a = (addr || '').toLowerCase();
+  // Treat regtest as testnet-equivalent for selection; extend NetworkName if distinct support is needed
+  if (a.startsWith('bcrt1')) return 'testnet';
+  if (a.startsWith('tb1') || a.startsWith('m') || a.startsWith('n') || a.startsWith('2')) return 'testnet';
+  // default to mainnet (bc1, 1, 3, etc.)
+  return 'mainnet';
+}
+
+function tapTweakHash(pubKey: Buffer, h?: Buffer) {
+  return bitcoin.crypto.taggedHash('TapTweak', h ? Buffer.concat([pubKey, h]) : pubKey);
+}
+
+function tweakSigner(signerNode: any, tweak?: Buffer) {
+  if (!signerNode.privateKey) throw new Error('Private key required for signing');
+  const privateKey: Buffer = signerNode.privateKey as Buffer;
+  const xOnlyPubkey: Buffer = signerNode.publicKey.slice(1, 33);
+  
+  // Handle odd parity: negate private key if pubkey starts with 0x03
+  let privKey = privateKey;
+  if (signerNode.publicKey[0] === 3) {
+    const negated = ecc.privateNegate(privateKey);
+    if (!negated) throw new Error('Failed to negate private key');
+    privKey = Buffer.from(negated);
+  }
+  
+  const t = tapTweakHash(xOnlyPubkey, tweak);
+  const tweaked = ecc.privateAdd(privKey, t);
+  if (!tweaked) throw new Error('Invalid tweaked private key');
+  
+  // Return bitcoinjs-lib compatible signer (ECPair-like)
+  const bip32Factory = (bip32 as any).BIP32Factory(ecc);
+  return bip32Factory.fromPrivateKey(Buffer.from(tweaked), Buffer.alloc(32));
+}
+
+export function signAllInputs(psbt: bitcoin.Psbt, signerNode: any) {
+  // Simple UniSat-style signing: just set tapInternalKey and use signTaprootInput
+  const xOnly = Buffer.from(signerNode.publicKey.slice(1, 33));
+  
+  // Set tapInternalKey for all P2TR inputs (only if missing)
+  for (let i = 0; i < psbt.inputCount; i++) {
+    const inp: any = (psbt as any).data?.inputs?.[i] || {};
+    const ws: Buffer | undefined = inp?.witnessUtxo?.script;
+    if (ws && detectInputTypeFromScript(ws) === 'p2tr' && !inp.tapInternalKey) {
+      try { psbt.updateInput(i, { tapInternalKey: xOnly }); } catch {}
+    }
+  }
+  
+  // Sign all P2TR inputs using bitcoinjs-lib's built-in Taproot signing
+  for (let i = 0; i < psbt.inputCount; i++) {
+    const inp: any = (psbt as any).data?.inputs?.[i] || {};
+    const ws: Buffer | undefined = inp?.witnessUtxo?.script;
+    if (!ws || detectInputTypeFromScript(ws) !== 'p2tr') continue;
+    
+    try {
+      const tweak: Buffer | undefined = Buffer.isBuffer(inp?.tapMerkleRoot) ? inp.tapMerkleRoot : undefined;
+      const signer = tweakSigner(signerNode, tweak);
+      const sighashTypes: number[] | undefined = typeof inp?.sighashType === 'number' ? [inp.sighashType] : undefined;
+      psbt.signTaprootInput(i, signer as any, undefined, sighashTypes);
+    } catch {}
+  }
+  return psbt;
+}
+
+// Sign only inputs whose witnessUtxo.script matches expectedScript (Taproot P2TR output script).
+// Returns counts for UI banners. Uses UniSat's simple, proven approach.
+export function signMatchingInputs(
+  psbt: bitcoin.Psbt,
+  signerNode: any,
+  expectedScript?: Buffer
+): { signed: number; total: number; attempted: number; lastErrorMessage?: string } {
+  const xOnly = Buffer.from(signerNode.publicKey.slice(1, 33));
+  const inputs: any[] = (psbt as any).data?.inputs || [];
+  let signed = 0;
+  let attempted = 0;
+  let lastErrorMessage: string | undefined = undefined;
+  const total = inputs.length;
+  
+  // First pass: set tapInternalKey for matched inputs (only if missing)
+  for (let i = 0; i < inputs.length; i++) {
+    const inp: any = inputs[i] || {};
+    const ws: Buffer | undefined = inp?.witnessUtxo?.script;
+    
+    if (!ws || detectInputTypeFromScript(ws) !== 'p2tr') continue;
+    if (expectedScript && !ws.equals(expectedScript)) continue;
+    
+    if (!inp.tapInternalKey) {
+      try { psbt.updateInput(i, { tapInternalKey: xOnly }); } catch {}
+    }
+  }
+  
+  // Second pass: sign matched inputs using bitcoinjs-lib's Taproot signing
+  for (let i = 0; i < inputs.length; i++) {
+    const inp: any = inputs[i] || {};
+    const ws: Buffer | undefined = inp?.witnessUtxo?.script;
+    
+    if (!ws || detectInputTypeFromScript(ws) !== 'p2tr') continue;
+    if (expectedScript && !ws.equals(expectedScript)) continue;
+    
+    attempted++;
+    
+    try {
+      const tweak: Buffer | undefined = Buffer.isBuffer(inp?.tapMerkleRoot) ? inp.tapMerkleRoot : undefined;
+      const signer = tweakSigner(signerNode, tweak);
+      const sighashTypes: number[] | undefined = typeof inp?.sighashType === 'number' ? [inp.sighashType] : undefined;
+      psbt.signTaprootInput(i, signer as any, undefined, sighashTypes);
+      signed++;
+    } catch (e: any) {
+      lastErrorMessage = e?.message || 'Unknown signing error';
+    }
+  }
+  
+  return { signed, total, attempted, lastErrorMessage };
+}
+
+export function detectInputTypeFromScript(script: Buffer): 'p2tr'|'p2wpkh'|'p2wsh'|'unknown' {
+  // p2tr: OP_1 (0x51) + 32-byte x-only key
+  if (script && script.length === 34 && script[0] === 0x51 && script[1] === 0x20) return 'p2tr';
+  // p2wpkh: OP_0 0x14 (20 bytes)
+  if (script && script.length === 22 && script[0] === 0x00 && script[1] === 0x14) return 'p2wpkh';
+  // p2wsh: OP_0 0x20 (32 bytes)
+  if (script && script.length === 34 && script[0] === 0x00 && script[1] === 0x20) return 'p2wsh';
+  return 'unknown';
+}
+
+export async function enrichInputsForSigning(psbt: bitcoin.Psbt, networkName: NetworkName) {
+  const inputs: any[] = (psbt as any).data?.inputs || [];
+  // Also need access to outpoints: psbt.txInputs gives hash+index
+  const txInputs: Array<{ hash: Buffer; index: number }> = (psbt as any).txInputs || [];
+  const network = networkName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+  
+  for (let i = 0; i < inputs.length; i++) {
+    const inp: any = inputs[i];
+    const txid = Buffer.from(txInputs[i].hash).reverse().toString('hex');
+    const vout = txInputs[i].index;
+    
+    try {
+      // ✅ Fetch witnessUtxo if missing
+      if (!inp.witnessUtxo && !inp.nonWitnessUtxo) {
+        const tx = await fetchTxByNetwork(txid, networkName === 'testnet' ? 'testnet' : 'mainnet');
+        const o = tx.vout?.[vout] || tx.outputs?.[vout] || tx.out?.[vout];
+        if (!o) continue;
+        
+        let value: number | undefined = undefined;
+        if (typeof o.value === 'number') value = o.value;
+        else if (typeof o.satoshi === 'number') value = o.satoshi;
+        else if (typeof o.value === 'string') {
+          // Handle BTC string (e.g. "0.00001000") or sat string
+          const parsed = Number(o.value);
+          value = o.value.includes('.') ? Math.round(parsed * 1e8) : parsed;
+        }
+        
+        const scriptHex: string | undefined = o.scriptpubkey || o.script || o.scriptPubKey?.hex;
+        if (typeof value === 'number' && scriptHex) {
+          const script = Buffer.from(scriptHex, 'hex');
+          psbt.updateInput(i, { witnessUtxo: { value, script } });
+        }
+      }
+      
+      // ⚠️ DON'T extract tapInternalKey from script - that's the tweaked output key!
+      // The tapInternalKey should be set by the signing function based on the signer's pubkey
+    } catch (err) {
+      // Ignore per-input errors and continue
+      console.warn(`⚠️ Could not enrich input #${i} (${txid}:${vout}):`, err);
+    }
+  }
+}
+
+export function finalizePsbt(psbt: bitcoin.Psbt) {
+  // Validate Taproot inputs we signed; skip others (we don't sign non-P2TR here)
+  const inputs: any[] = (psbt as any).data?.inputs || [];
+  for (let i = 0; i < inputs.length; i++) {
+    const ws: Buffer | undefined = inputs[i]?.witnessUtxo?.script;
+    if (ws && detectInputTypeFromScript(ws) === 'p2tr') {
+      psbt.validateSignaturesOfInput(i, (pubkey, msghash, signature) => ecc.verifySchnorr(signature, msghash, pubkey));
+    }
+  }
+  try {
+    psbt.finalizeAllInputs();
+  } catch (e) {
+    throw new Error(`Finalize failed (likely unsigned inputs): ${(e as any)?.message || e}`);
+  }
+  const tx = psbt.extractTransaction();
+  return { txHex: tx.toHex(), txid: tx.getId() };
+}
+
+// Try to extract a transaction from a PSBT. If not finalized and autoFinalize is true,
+// validate and finalize then extract. If already finalized, extract succeeds.
+export function extractOrFinalize(psbt: bitcoin.Psbt, autoFinalize = true): { txHex: string; txid: string } {
+  try {
+    const tx = psbt.extractTransaction();
+    return { txHex: tx.toHex(), txid: tx.getId() };
+  } catch (e) {
+    if (!autoFinalize) throw e;
+  }
+  // Attempt to finalize then extract
+  try {
+    psbt.finalizeAllInputs();
+  } catch (e) {
+    throw new Error(`Finalize failed (likely unsigned inputs): ${(e as any)?.message || e}`);
+  }
+  const tx = psbt.extractTransaction();
+  return { txHex: tx.toHex(), txid: tx.getId() };
+}
+
+export async function pushPsbt(psbt: bitcoin.Psbt, autoFinalize = true) {
+  const { txHex, txid } = extractOrFinalize(psbt, autoFinalize);
+  const networkTxId = await broadcastTx(txHex);
+  return { txid: networkTxId || txid, txHex };
+}
+
+// Lightweight self-test that does not broadcast.
+// Builds a synthetic P2TR UTXO spend and ensures signing/finalization works.
+export function selfTestPsbt(): { buildPsbt: 'PASS'|'FAIL'; signPsbt: 'PASS'|'FAIL'; finalizePsbt: 'PASS'|'FAIL'; error?: string } {
+  try {
+    const network = bitcoin.networks.regtest; // not used for broadcast
+    // Create a synthetic key via bip32 for compatibility with tweakSigner
+    const bip32Factory = (bip32 as any).BIP32Factory(ecc);
+    const priv = Buffer.alloc(32, 1);
+    const node = bip32Factory.fromPrivateKey(priv, Buffer.alloc(32, 2), network);
+    const xOnly = node.publicKey.slice(1, 33);
+    const p2tr = bitcoin.payments.p2tr({ internalPubkey: xOnly, network });
+    if (!p2tr.output) throw new Error('p2tr output undefined');
+
+    // Build psbt with synthetic witnessUtxo
+    const psbt = new bitcoin.Psbt({ network });
+  psbt.addInput({ hash: Buffer.alloc(32).toString('hex'), index: 0, witnessUtxo: { script: p2tr.output, value: 1000 }, tapInternalKey: xOnly });
+    psbt.addOutput({ address: p2tr.address!, value: 330 });
+
+    // Sign and finalize
+  psbt.signInput(0, tweakSigner(node) as any);
+  psbt.validateSignaturesOfAllInputs((pubkey, msghash, signature) => ecc.verifySchnorr(signature, msghash, pubkey));
+    psbt.finalizeAllInputs();
+    psbt.extractTransaction().toHex();
+
+    return { buildPsbt: 'PASS', signPsbt: 'PASS', finalizePsbt: 'PASS' };
+  } catch (e: any) {
+    return { buildPsbt: 'FAIL', signPsbt: 'FAIL', finalizePsbt: 'FAIL', error: e?.message };
+  }
+}
+
+// Build a simple self-send PSBT: send `amountSats` back to `address` at `feerate` sats/vB.
+export async function buildSelfSendPsbt(
+  address: string,
+  amountSats = 1000,
+  feerate = 1,
+  network: NetworkName = 'mainnet'
+): Promise<bitcoin.Psbt> {
+  // Prefer network inferred from the address to avoid prefix mismatches
+  const inferred: NetworkName = detectNetworkFromAddress(address);
+  const netName: NetworkName = inferred || network;
+  const net = getNetwork(netName);
+  const utxos = await fetchUtxosByNetwork(address, netName);
+  // Filter inscription-bearing UTXOs conservatively (first up to 30)
+  const spendables: Array<{ txid: string; vout: number; value: number }> = [];
+  const LIMIT = 30;
+  for (const u of utxos.slice(0, LIMIT)) {
+    const outpoint = `${u.txid}:${u.vout}`;
+    let hasInscription = false;
+    try {
+      if (netName === 'mainnet') {
+        const ord = await fetchOrdinals(outpoint);
+        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
+          hasInscription = true;
+        }
+      }
+    } catch {}
+    if (!hasInscription) {
+      spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+    }
+  }
+  if (!spendables.length) throw new Error('No spendable UTXOs');
+
+  const DUST = 330; // sats; conservative dust threshold for P2TR
+  const IN_VB = 58; // approximate P2TR keypath input vbytes
+  const OUT_VB = 43; // approximate P2TR output vbytes
+  const BASE_VB = 10; // version+locktime+overheads
+
+  // Greedy selection with iterative fee estimate
+  const selected: typeof spendables = [];
+  let sum = 0;
+  let fee = 0;
+  let outputsCount = 1; // at least the self-send output
+  for (const u of spendables) {
+    selected.push(u);
+    sum += u.value;
+    // Estimate with 2 outputs (send + potential change), adjust for dust later
+    outputsCount = 2;
+    const vsize = BASE_VB + selected.length * IN_VB + outputsCount * OUT_VB;
+    fee = Math.ceil(feerate * vsize);
+    if (sum >= amountSats + fee) break;
+  }
+  if (sum < amountSats + fee) throw new Error('Insufficient funds');
+
+  let change = sum - amountSats - fee;
+  let outs = 1;
+  if (change < DUST) {
+    // Add to fee if change would be dust; single output
+    fee += Math.max(0, change);
+    change = 0;
+    outs = 1;
+  } else {
+    outs = 2;
+  }
+  // Re-estimate fee with final outputs count
+  const vsizeFinal = BASE_VB + selected.length * IN_VB + outs * OUT_VB;
+  const feeFinal = Math.ceil(feerate * vsizeFinal);
+  change = sum - amountSats - feeFinal;
+  if (change < 0) throw new Error('Fee estimate exceeded funds');
+  if (change > 0 && change < DUST) {
+    // Collapse dust change into fee
+    change = 0;
+  }
+
+  const inputs = selected.map(s => ({ txid: s.txid, vout: s.vout, value: s.value }));
+  const outputs: SpendOutput[] = [{ address, value: amountSats }];
+  if (change > 0) outputs.push({ address, value: change });
+  const psbt = await buildPsbt(inputs, outputs, { network: netName });
+  return psbt;
+}
+
+// Build a send PSBT to a destination address, returning change to the provided changeAddress
+export async function buildSendPsbt(
+  changeAddress: string,
+  toAddress: string,
+  amountSats = 1000,
+  feerate = 1,
+  network: NetworkName = 'mainnet'
+): Promise<bitcoin.Psbt> {
+  const inferred: NetworkName = detectNetworkFromAddress(changeAddress) || network;
+  const netName: NetworkName = inferred;
+  const utxos = await fetchUtxosByNetwork(changeAddress, netName);
+  const spendables: Array<{ txid: string; vout: number; value: number }> = [];
+  const LIMIT = 30;
+  for (const u of utxos.slice(0, LIMIT)) {
+    let hasInscription = false;
+    try {
+      if (netName === 'mainnet') {
+        const ord = await fetchOrdinals(`${u.txid}:${u.vout}`);
+        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
+          hasInscription = true;
+        }
+      }
+    } catch {}
+    if (!hasInscription) spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+  }
+  if (!spendables.length) throw new Error('No spendable UTXOs');
+
+  const DUST = 330;
+  const IN_VB = 58;
+  const OUT_VB = 43;
+  const BASE_VB = 10;
+
+  const selected: typeof spendables = [];
+  let sum = 0; let fee = 0; let outputsCount = 2; // dest + potential change
+  for (const u of spendables) {
+    selected.push(u);
+    sum += u.value;
+    const vsize = BASE_VB + selected.length * IN_VB + outputsCount * OUT_VB;
+    fee = Math.ceil(feerate * vsize);
+    if (sum >= amountSats + fee) break;
+  }
+  if (sum < amountSats + fee) throw new Error('Insufficient funds');
+
+  let change = sum - amountSats - fee;
+  let outs = 2;
+  if (change <= DUST) {
+    // Collapse dust change into fee
+    fee += Math.max(0, change);
+    change = 0;
+    outs = 1;
+  }
+  const vsizeFinal = BASE_VB + selected.length * IN_VB + outs * OUT_VB;
+  const feeFinal = Math.ceil(feerate * vsizeFinal);
+  change = sum - amountSats - feeFinal;
+  if (change < 0) throw new Error('Fee estimate exceeded funds');
+  if (change > 0 && change < DUST) change = 0;
+
+  const inputs = selected.map(s => ({ txid: s.txid, vout: s.vout, value: s.value }));
+  const outputs: SpendOutput[] = [{ address: toAddress, value: amountSats }];
+  if (change > 0) outputs.push({ address: changeAddress, value: change });
+  return await buildPsbt(inputs, outputs, { network: netName });
+}
+
+// Asset to send with destination
+export interface AssetToSend {
+  txid: string;
+  vout: number;
+  value: number; // current postage (e.g., 546 or 330 sats)
+  assetType: 'inscription' | 'rare-sat' | 'bitmap' | 'rune' | 'alkane';
+  assetId: string; // inscription ID, rare sat name, bitmap number, rune name, etc.
+  destination: string; // recipient address
+}
+
+// Build PSBT to send assets with strict protection rules:
+// 1. Assets keep their exact postage (never spend asset UTXOs for fees)
+// 2. Network fees come from spendable UTXOs only
+// 3. Each asset UTXO becomes an input and output at destination with same value
+export async function buildAssetSendPsbt(
+  changeAddress: string,
+  assets: AssetToSend[],
+  feerate = 1,
+  network: NetworkName = 'mainnet'
+): Promise<bitcoin.Psbt> {
+  if (!assets.length) throw new Error('No assets to send');
+  
+  const inferred: NetworkName = detectNetworkFromAddress(changeAddress) || network;
+  const netName: NetworkName = inferred;
+  
+  // Fetch all UTXOs for the change address to find spendables for fees
+  const allUtxos = await fetchUtxosByNetwork(changeAddress, netName);
+  
+  // Create a set of asset outpoints to exclude from fee payment
+  const assetOutpoints = new Set(assets.map(a => `${a.txid}:${a.vout}`));
+  
+  // Find spendable UTXOs (no inscriptions/assets) for paying fees
+  const spendables: Array<{ txid: string; vout: number; value: number }> = [];
+  const LIMIT = 30;
+  for (const u of allUtxos.slice(0, LIMIT)) {
+    const outpoint = `${u.txid}:${u.vout}`;
+    
+    // Skip if this is one of the assets we're sending
+    if (assetOutpoints.has(outpoint)) continue;
+    
+    let hasInscription = false;
+    try {
+      if (netName === 'mainnet') {
+        const ord = await fetchOrdinals(outpoint);
+        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
+          hasInscription = true;
+        }
+      }
+    } catch {}
+    
+    if (!hasInscription) {
+      spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+    }
+  }
+  
+  if (!spendables.length) {
+    throw new Error('No spendable UTXOs available to pay network fees. Asset UTXOs cannot be used for fees.');
+  }
+  
+  const DUST = 330;
+  const IN_VB = 58; // P2TR input
+  const OUT_VB = 43; // P2TR output
+  const BASE_VB = 10;
+  
+  // Calculate outputs: one per asset + potential change
+  const assetOutputCount = assets.length;
+  
+  // Estimate fee: asset inputs + fee-paying inputs + asset outputs + change output
+  // Start with just asset inputs in the calculation
+  const baseInputCount = assets.length;
+  let outputsCount = assetOutputCount + 1; // assets + potential change
+  
+  // Iteratively select spendable UTXOs to cover the fee
+  const selectedSpendables: typeof spendables = [];
+  let spendableSum = 0;
+  let fee = 0;
+  
+  for (const u of spendables) {
+    selectedSpendables.push(u);
+    spendableSum += u.value;
+    
+    const totalInputs = baseInputCount + selectedSpendables.length;
+    const vsize = BASE_VB + totalInputs * IN_VB + outputsCount * OUT_VB;
+    fee = Math.ceil(feerate * vsize);
+    
+    if (spendableSum >= fee) break;
+  }
+  
+  if (spendableSum < fee) {
+    throw new Error(`Insufficient spendable funds for fees. Need ${fee} sats, have ${spendableSum} sats available.`);
+  }
+  
+  // Calculate change from spendable UTXOs
+  let change = spendableSum - fee;
+  let finalOutputCount = assetOutputCount;
+  
+  if (change >= DUST) {
+    finalOutputCount += 1; // add change output
+  } else {
+    // Dust change gets added to fee
+    fee += change;
+    change = 0;
+  }
+  
+  // Re-calculate final fee with actual output count
+  const totalInputs = assets.length + selectedSpendables.length;
+  const vsizeFinal = BASE_VB + totalInputs * IN_VB + finalOutputCount * OUT_VB;
+  const feeFinal = Math.ceil(feerate * vsizeFinal);
+  change = spendableSum - feeFinal;
+  
+  if (change < 0) {
+    throw new Error('Fee calculation error: insufficient funds after final adjustment');
+  }
+  
+  if (change > 0 && change < DUST) {
+    // Collapse dust into fee
+    change = 0;
+  }
+  
+  // Build inputs: assets first, then spendables
+  const inputs: SpendInput[] = [
+    ...assets.map(a => ({ txid: a.txid, vout: a.vout, value: a.value })),
+    ...selectedSpendables.map(s => ({ txid: s.txid, vout: s.vout, value: s.value }))
+  ];
+  
+  // Build outputs: assets to destinations with SAME postage, then change
+  const outputs: SpendOutput[] = [
+    ...assets.map(a => ({ address: a.destination, value: a.value })) // Critical: same postage!
+  ];
+  
+  if (change > 0) {
+    outputs.push({ address: changeAddress, value: change });
+  }
+  
+  return await buildPsbt(inputs, outputs, { network: netName });
+}

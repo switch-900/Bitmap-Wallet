@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "BitmapWallet",
+  "version": "0.1.0",
+  "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
+  "permissions": ["storage", "activeTab", "scripting"],
+  "background": {
+    "service_worker": "dist/background.js"
+  },
+  "action": {
+    "default_popup": "public/App.html"
+  },
+  "icons": {}
+}

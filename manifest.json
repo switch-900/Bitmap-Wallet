@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "BitmapWallet",
+  "version": "0.1.2",
+  "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://mempool.space/*",
+    "https://*.mempool.space/*",
+    "https://ordinals.com/*",
+    "https://*.ordinals.com/*",
+    "https://blockchain.info/*"
+  ],
+  "background": {
+    "service_worker": "dist/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["dist/content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "public/App.html",
+    "default_icon": {
+      "16": "public/store_icon_16x16.png",
+      "128": "public/store_icon_128x128.png"
+    }
+  },
+  "icons": {
+    "16": "public/store_icon_16x16.png",
+    "128": "public/store_icon_128x128.png"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; connect-src 'self' https://mempool.space https://*.mempool.space https://ordinals.com https://*.ordinals.com https://blockchain.info wss://mempool.space wss://*.mempool.space; img-src 'self' data: https://ordinals.com https://*.ordinals.com https://img-cdn.magiceden.dev https://media.cdn.magiceden.dev; media-src 'self' https://ordinals.com https://*.ordinals.com data:; frame-src 'self' https://ordinals.com https://*.ordinals.com blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "dist/*.wasm",
+        "dist/inpage.js"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

@@ -1,0 +1,220 @@
+## 🧠 CORE CONCEPT
+
+> “A Bitcoin wallet that doesn’t just show balances and transactions — it reveals the stories embedded in your satoshis.”
+
+### 🔍 Focus:
+
+* **Original Ordinal Inscriptions**
+* **Bitmaps** (especially Bitmap Protocol + visual land layer)
+* **Parent-Child relationships**
+* **Recursive provenance**
+* **Rare sats (from rare.txt)**
+* **Runes / Tap protocol compatibility**
+
+---
+
+## 🏗️ ARCHITECTURE OVERVIEW
+
+### 1. **SINGLE TAPROOT ADDRESS**
+
+* Use a single Taproot address to store all assets (no dual address split).
+* Derive all UTXOs from the same key tree, fully compatible with BIP86 or custom derivation.
+* Simplifies inscription flow, avoids confusion.
+
+### 2. **ASSET-AWARE UTXO ENGINE**
+
+* Parse every UTXO:
+
+  * `ordinals.com/output/:utxo`
+  * `mempool.space/api/tx/:txid`
+  * `blockstream.info`
+* Label each:
+
+  * ✅ *Inscription* (text, image, HTML, etc.)
+  * 🧱 *Bitmap* (based on `blockheight.blocknumber.bitmap`)
+  * 🔁 *Reinscription / Recursive*
+  * 🧬 *Parent / Child* relationship (parse metadata or protocol tags)
+  * 🔥 *Rune / token data*
+  * 🧿 *Rare sat* (based on `rare.txt` or decoded sat number)
+
+Use a `UTXOManager` module to constantly scan, label, and categorize.
+
+---
+
+### 3. **FULL ORDINAL INDEXER BACKEND (OPTIONAL)**
+
+* If you want total control (like a power user), run a backend indexer like:
+
+  * [Open Ordinals Indexer](https://github.com/ordinals/ord)
+  * [Ordiscan](https://ordiscan.com)
+  * [Umbral](https://umbral.tools)
+
+Or...
+Use a **hybrid approach**:
+
+* Default to public APIs (ordinals.com, mempool.space)
+* If user enables power mode: let them plug in their own indexer.
+
+---
+
+## 🧱 UI LAYERS
+
+### 1. **WALLET VIEW**
+
+* Show:
+
+  * Total BTC
+  * Total Inscriptions
+  * Total Bitmaps (with grid view)
+  * Tokens / Runes
+  * Filters (e.g. "Only Bitmaps", "Only Rare Sats", "Only Parent Inscriptions")
+
+### 2. **ASSET VIEW**
+
+* Grid view of:
+
+  * Images
+  * Text
+  * HTML (render sandboxed)
+* Sort by:
+
+  * Type
+  * Protocol
+  * Creation date
+  * Provenance depth
+
+---
+
+## 🗺️ BITMAP MODE
+
+* Detect any Bitmaps in your wallet.
+* Visualize them in a **3D grid layout** (maybe using Three.js or React Three Fiber).
+* Allow the user to click into:
+
+  * The land they own
+  * Any assets deployed to that Bitmap
+  * Links to parent/child inscriptions tied to that land
+
+> Imagine: “Zoom into your block, see what’s built there.”
+
+---
+
+## 🔁 RECURSION & PROVENANCE TOOLS
+
+### For Each Inscription:
+
+* Display:
+
+  * Inscription ID
+  * Parent(s)
+  * Children (if any)
+  * Recursion trace
+  * Protocol tag (e.g., `"bitmap"`, `"b-link"`, `"vpc180"`)
+
+### Tools:
+
+* "Trace Provenance" (see the full tree of origin)
+* "Create Child" (PSBT flow that reuses a parent)
+* "Reinscribe" (create a reinscription with metadata update)
+
+---
+
+## 🔐 SECURITY
+
+* Mnemonic-based vault (BIP39)
+* Use a hardened derivation path like:
+
+  * `m/86'/0'/0'/0` for BTC
+  * `m/86'/0'/1'/0` for inscriptions
+* Airgapped signing possible (QR-code based)
+* In-app PSBT review UI before broadcast
+
+---
+
+## 🧪 DEVELOPER + PROTOCOL MODE
+
+* Enable protocol builders to:
+
+  * Build parent-child flows
+  * Add JSON templates for new inscription types
+  * Broadcast raw PSBTs
+  * Test inscriptions against local indexers
+  * View sat-level detail
+
+---
+
+## 🌐 CONNECTIVITY
+
+* Ordinals.com
+* Mempool.space
+* Unisat.io
+* Blockstream.info
+* Optional custom endpoints (e.g. `your-indexer.io/api`)
+
+Fallback-ready. If one API fails, fallback to another.
+
+---
+
+## ✍️ PSBT ENGINE
+
+* Full PSBT creation, signing, and broadcasting:
+
+  * Create
+  * Sign (using mnemonic/private key)
+  * Finalize
+  * Broadcast
+
+Supports:
+
+* Parent-child flows
+* Recursion
+* Token transfers (Rune or protocol-based)
+
+---
+
+## 🚀 ADVANCED: MODULAR PROTOCOLS
+
+* Let user plug in support for:
+
+  * B-Link
+  * VPC180
+  * Dotcoin
+  * Any protocol that uses parent/child or recursive logic
+* Load templates or validate protocol compliance via JSON schema
+* Maybe even inscribe protocol metadata into the wallet itself
+
+---
+
+## ⚡ EXAMPLE TECH STACK
+
+| Component            | Tech                               |
+| -------------------- | ---------------------------------- |
+| Frontend             | React / Tailwind / Zustand         |
+| 3D Renderer (Bitmap) | React Three Fiber                  |
+| Signing Engine       | bitcoinjs-lib                      |
+| PSBT Tools           | `@scure/btc-signer` (optionally)   |
+| API Communication    | Axios / Fetch                      |
+| Wallet Storage       | IndexedDB / Encrypted localStorage |
+| Optional Backend     | Node.js + PostgreSQL (optional)    |
+
+---
+
+## 🧩 FUTURE IDEAS
+
+* **Ordinals Messaging:** Inscribe a message, decrypt using signature.
+* **Bitmap Builder:** Build directly on your Bitmap from the wallet.
+* **In-app Marketplace:** View and purchase Bitmap assets or ordinals.
+
+---
+
+## TL;DR – “What Makes It Different?”
+
+✅ One address, no dual-system
+✅ Smart UTXO parser: inscriptions, bitmaps, tokens, rare sats
+✅ Visualize provenance + relationships
+✅ 3D view of Bitmap assets
+✅ Modular for any future protocol
+✅ Developer-ready: PSBTs, re-inscriptions, schema support
+✅ Clean, mobile-friendly UI
+
+

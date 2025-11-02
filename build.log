@@ -1,0 +1,36 @@
+assets by status 1.1 MiB [big]
+  asset popup.js 755 KiB [compared for emit] [minimized] [big] (name: popup) 1 related asset
+  asset background.js 370 KiB [compared for emit] [minimized] [big] (name: background) 1 related asset
+asset 354.js 5.5 KiB [compared for emit] [minimized]
+asset inpage.js 1.95 KiB [compared for emit] [minimized] (name: inpage)
+asset content.js 1.07 KiB [compared for emit] [minimized] (name: content)
+orphan modules 119 KiB [orphan] 26 modules
+runtime modules 9.03 KiB 17 modules
+modules by path ./node_modules/ 1.09 MiB
+  javascript modules 959 KiB 211 modules
+  optional modules 159 KiB [optional] 10 modules
+modules by path ./src/ 148 KiB
+  modules by path ./src/*.ts 21.4 KiB 2 modules
+  + 4 modules
+modules by path ../node_modules/ 62.9 KiB
+  ../node_modules/buffer/index.js 57 KiB [built] [code generated]
+  + 2 modules
+util (ignored) 15 bytes [built] [code generated]
+util (ignored) 15 bytes [built] [code generated]
+util (ignored) 15 bytes [built] [code generated]
+util (ignored) 15 bytes [built] [code generated]
+
+WARNING in asset size limit: The following asset(s) exceed the recommended size limit (244 KiB).
+This can impact web performance.
+Assets: 
+  popup.js (755 KiB)
+  background.js (370 KiB)
+
+WARNING in entrypoint size limit: The following entrypoint(s) combined asset size exceeds the recommended limit (244 KiB). This can impact web performance.
+Entrypoints:
+  popup (755 KiB)
+      popup.js
+  background (370 KiB)
+      background.js
+
+webpack 5.102.1 compiled with 2 warnings in 17095 ms

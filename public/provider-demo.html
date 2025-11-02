@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BitmapWallet Provider Demo</title>
+  <link rel="icon" type="image/svg+xml" href="store_icon_16x16.svg" sizes="16x16" />
+  <link rel="icon" type="image/svg+xml" href="store_icon_128x128.svg" sizes="128x128" />
+  <link rel="icon" type="image/png" href="store_icon_favicon.png" sizes="128x128" />
+  <link rel="apple-touch-icon" href="store_icon_128x128.svg" sizes="128x128" />
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system; background:#0e1013; color:#e5e7eb; margin:0; padding:24px; }
+    h1 { margin: 0 0 12px; }
+    .row { display:flex; gap:8px; flex-wrap: wrap; }
+    button { background:#ff7a18; border:none; color:#0e1013; padding:8px 12px; border-radius:8px; cursor:pointer; }
+    button.btn-secondary { background:#111827; color:#e5e7eb; border:1px solid #374151; }
+    pre { background:#0b0d10; padding:12px; border-radius:8px; overflow:auto; }
+    input, textarea { background:#0b0d10; color:#e5e7eb; border:1px solid #374151; border-radius:8px; padding:8px 10px; }
+    .kv { display:grid; grid-template-columns: 160px 1fr; gap:6px 10px; align-items: center; }
+    .card { background:#0b0d10; border:1px solid #1f2937; border-radius:12px; padding:16px; margin-top:16px; }
+  </style>
+</head>
+<body>
+  <h1>BitmapWallet Provider Demo</h1>
+  <div class="row">
+    <button id="btn-connect">Connect</button>
+    <button id="btn-accounts" class="btn-secondary">requestAccounts</button>
+    <button id="btn-get-accounts" class="btn-secondary">getAccounts</button>
+    <button id="btn-address" class="btn-secondary">getAddress</button>
+    <button id="btn-pubkey" class="btn-secondary">getPublicKey</button>
+    <button id="btn-balance" class="btn-secondary">getBalance</button>
+    <button id="btn-network" class="btn-secondary">getNetwork</button>
+  <button id="btn-switch" class="btn-secondary">switchNetwork(toggle)</button>
+    <button id="btn-disconnect" class="btn-secondary" title="Revoke this origin">disconnect</button>
+    <label style="margin-left:auto; display:flex; gap:6px; align-items:center"><input id="opt-verbose" type="checkbox" /> verbose logs</label>
+  </div>
+
+  <div class="card">
+    <div class="kv">
+      <div>Address:</div><div id="address">–</div>
+      <div>Public Key (x-only):</div><div id="pubkey">–</div>
+      <div>Network:</div><div id="network">–</div>
+      <div>Balance:</div><div id="balance">–</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="msg" placeholder="message" style="min-width:260px" />
+      <button id="btn-sign-msg">signMessage</button>
+    </div>
+    <pre id="out-sign-msg"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row" style="align-items:center; gap:12px; flex-wrap:wrap">
+      <input id="acc-index" type="number" placeholder="accountIndex" min="0" style="width:140px" />
+      <button id="btn-switch-acc-index">switchAccount(index)</button>
+      <input id="acc-pid" placeholder="profileId" style="width:220px" />
+      <button id="btn-switch-acc-pid">switchAccount(profileId)</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Accounts</div>
+        <pre id="out-accounts"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="align-items:center; gap:12px; flex-wrap:wrap">
+      <button id="btn-utxos">getUtxos</button>
+      <button id="btn-insc">getInscriptions</button>
+      <input id="min-spend" type="number" value="1000" />
+      <button id="btn-spend">getSpendableUtxos</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">UTXOs</div>
+        <pre id="out-utxos"></pre>
+      </div>
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Inscriptions by UTXO</div>
+        <pre id="out-insc"></pre>
+      </div>
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Spendable UTXOs</div>
+        <pre id="out-spend"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="align-items:center; gap:12px; flex-wrap:wrap">
+      <button id="btn-rares">getRareSats</button>
+      <button id="btn-bitmaps">getBitmaps</button>
+      <button id="btn-alkanes">getAlkanes</button>
+      <button id="btn-runes">getRunes</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Rare sats by UTXO</div>
+        <pre id="out-rares"></pre>
+      </div>
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Bitmaps/Parcels</div>
+        <pre id="out-bitmaps"></pre>
+      </div>
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Alkanes candidates</div>
+        <pre id="out-alkanes"></pre>
+      </div>
+      <div style="flex:1">
+        <div style="opacity:.8;margin-bottom:4px">Runes by UTXO</div>
+        <pre id="out-runes"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="self-amount" type="number" value="1000" />
+      <input id="self-fee" type="number" value="1" />
+      <button id="btn-build-self">buildSelfSend (base64)</button>
+      <input id="send-to" placeholder="to address" style="min-width:280px" />
+      <input id="send-amount" type="number" value="1000" />
+      <input id="send-fee" type="number" value="1" />
+      <button id="btn-build-send">buildSend</button>
+      <button id="btn-sign-psbt">signPsbt</button>
+  <button id="btn-signpush-psbt">signAndPushPsbt</button>
+      <button id="btn-push-psbt">pushPsbt</button>
+    </div>
+    <pre id="out-psbt"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <textarea id="psbts-hex" rows="4" cols="60" placeholder="One PSBT hex per line"></textarea>
+    </div>
+    <div class="row" style="margin-top:8px; align-items:center">
+      <button id="btn-sign-psbts">signPsbts (OKX-style hex)</button>
+      <label style="display:flex; gap:6px; align-items:center"><input id="opt-auto-finalize" type="checkbox" checked /> autoFinalized</label>
+      <button id="btn-push-psbt-hex" class="btn-secondary">pushPsbtHex (first line)</button>
+    </div>
+    <pre id="out-psbts"></pre>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <input id="raw-hex" placeholder="raw transaction hex" style="min-width:320px" />
+      <button id="btn-push-tx">pushTx (raw hex)</button>
+    </div>
+    <pre id="out-push"></pre>
+  </div>
+
+  <script>
+    function netNameLike(net) {
+      try {
+        const raw = (typeof net === 'string') ? net : (net?.network || net?.chain || net?.name || net?.type || '');
+        const s = String(raw).toLowerCase();
+        if (s.includes('test')) return 'testnet';
+        if (s.includes('main')) return 'mainnet';
+        // Fallback: if unknown, assume mainnet
+        return 'mainnet';
+      } catch { return 'mainnet'; }
+    }
+    function nowTs() {
+      const d = new Date();
+      return d.toISOString().split('T')[1].replace('Z','');
+    }
+    function log(el, v) {
+      const s = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+      document.getElementById(el).textContent = `[${nowTs()}] ` + s;
+    }
+    function appendLog(el, tag, v) {
+      const pre = document.getElementById(el);
+      const s = typeof v === 'string' ? v : JSON.stringify(v);
+      pre.textContent += `\n[${nowTs()}] ${tag} ${s}`;
+    }
+    function setKV(id, v) { document.getElementById(id).textContent = v; }
+    async function timed(method, fn, outEl='out-psbt') {
+      const t0 = performance.now();
+      try {
+        appendLog(outEl, `REQ ${method}`, '…');
+        const res = await fn();
+        const ms = Math.round(performance.now() - t0);
+        appendLog(outEl, `RES ${method} (${ms}ms)`, res);
+        return res;
+      } catch (e) {
+        const ms = Math.round(performance.now() - t0);
+        appendLog(outEl, `ERR ${method} (${ms}ms)`, e?.message || String(e));
+        throw e;
+      }
+    }
+
+    async function refreshBasics() {
+      try {
+        const addr = await window.bitmapWallet.getAddress();
+        setKV('address', addr || '');
+      } catch {}
+      try {
+        const x = await window.bitmapWallet.getPublicKey();
+        setKV('pubkey', x || '');
+      } catch {}
+      try {
+        const bal = await window.bitmapWallet.getBalance();
+        setKV('balance', String(bal ?? ''));
+      } catch {}
+      try {
+        const net = await window.bitmapWallet.getNetwork();
+        setKV('network', JSON.stringify(net));
+        const current = netNameLike(net);
+        const target = current === 'testnet' ? 'mainnet' : 'testnet';
+        const btn = document.getElementById('btn-switch');
+        if (btn) btn.textContent = `switchNetwork(${target})`;
+      } catch {}
+    }
+
+    document.getElementById('btn-connect').onclick = async () => {
+      try { await timed('connect', () => window.bitmapWallet.connect(['accounts']), 'out-psbt'); } catch (e) {}
+      await refreshBasics();
+    };
+    document.getElementById('btn-accounts').onclick = async () => {
+      try { const a = await timed('requestAccounts', () => window.bitmapWallet.requestAccounts(), 'out-psbt'); log('address', a.join(', ')); } catch (e) {}
+    };
+    document.getElementById('btn-get-accounts').onclick = async () => {
+      try { const a = await timed('getAccounts', () => window.bitmapWallet.getAccounts(), 'out-accounts'); log('out-accounts', a); } catch (e) {}
+    };
+    document.getElementById('btn-address').onclick = refreshBasics;
+    document.getElementById('btn-pubkey').onclick = async () => { try { const x = await timed('getPublicKey', () => window.bitmapWallet.getPublicKey(), 'out-psbt'); setKV('pubkey', x || ''); } catch (e) {} };
+    document.getElementById('btn-balance').onclick = async () => { try { const b = await timed('getBalance', () => window.bitmapWallet.getBalance(), 'out-psbt'); setKV('balance', String(b ?? '')); } catch (e) {} };
+    document.getElementById('btn-network').onclick = refreshBasics;
+    document.getElementById('btn-switch').onclick = async () => {
+      try {
+        const net = await window.bitmapWallet.getNetwork();
+        const current = netNameLike(net);
+        const target = current === 'testnet' ? 'mainnet' : 'testnet';
+        await timed(`switchNetwork(${target})`, () => window.bitmapWallet.switchNetwork(target), 'out-psbt');
+      } catch (e) {}
+      await refreshBasics();
+    };
+    document.getElementById('btn-disconnect').onclick = async () => {
+      try { await timed('disconnect', () => window.bitmapWallet.disconnect(), 'out-psbt'); } catch (e) {}
+      await refreshBasics();
+    };
+
+    document.getElementById('btn-switch-acc-index').onclick = async () => {
+      const n = Number(document.getElementById('acc-index').value || '');
+      if (!Number.isFinite(n) || n < 0) return alert('Enter a valid accountIndex');
+      try { await timed(`switchAccount(${n})`, () => window.bitmapWallet.switchAccount(n), 'out-accounts'); } catch (e) {}
+      await refreshBasics();
+      try { const a = await window.bitmapWallet.getAccounts(); log('out-accounts', a); } catch {}
+    };
+    document.getElementById('btn-switch-acc-pid').onclick = async () => {
+      const pid = (document.getElementById('acc-pid').value || '').trim();
+      if (!pid) return alert('Enter profileId');
+      try { await timed(`switchAccount(${pid})`, () => window.bitmapWallet.switchAccount(pid), 'out-accounts'); } catch (e) {}
+      await refreshBasics();
+      try { const a = await window.bitmapWallet.getAccounts(); log('out-accounts', a); } catch {}
+    };
+
+    document.getElementById('btn-sign-msg').onclick = async () => {
+      const msg = (document.getElementById('msg').value || '').trim();
+      try { const sig = await timed('signMessage', () => window.bitmapWallet.signMessage(msg), 'out-sign-msg'); log('out-sign-msg', sig); } catch (e) {}
+    };
+
+    let lastPsbt = '';
+    document.getElementById('btn-build-self').onclick = async () => {
+      try {
+        const addr = await window.bitmapWallet.getAddress();
+        const amount = Number(document.getElementById('self-amount').value || '1000');
+        const fee = Number(document.getElementById('self-fee').value || '1');
+        const psbtB64 = await timed('buildSelfSend', () => window.bitmapWallet.buildSelfSend(addr, amount, fee));
+        lastPsbt = psbtB64;
+        log('out-psbt', psbtB64);
+      } catch (e) {}
+    };
+
+    document.getElementById('btn-build-send').onclick = async () => {
+      try {
+        const to = (document.getElementById('send-to').value || '').trim();
+        const amount = Number(document.getElementById('send-amount').value || '1000');
+        const fee = Number(document.getElementById('send-fee').value || '1');
+        const psbtB64 = await timed('buildSend', () => window.bitmapWallet.buildSend(to, amount, fee));
+        lastPsbt = psbtB64;
+        log('out-psbt', psbtB64);
+        try {
+          const summary = await window.bitmapWallet.summarizePsbt(psbtB64);
+          appendLog('out-psbt', 'PSBT summary', summary);
+        } catch {}
+      } catch (e) {}
+    };
+
+    document.getElementById('btn-sign-psbt').onclick = async () => {
+      if (!lastPsbt) return alert('Build psbt first.');
+      try { const signed = await timed('signPsbt', () => window.bitmapWallet.signPsbt(lastPsbt)); lastPsbt = signed; log('out-psbt', signed); } catch (e) {}
+    };
+    document.getElementById('btn-signpush-psbt').onclick = async () => {
+      if (!lastPsbt) return alert('Build psbt first.');
+      try { const res = await timed('signAndPushPsbt', () => window.bitmapWallet.signAndPushPsbt(lastPsbt)); appendLog('out-psbt', 'signAndPushPsbt result', res); } catch (e) {}
+    };
+
+    document.getElementById('btn-push-psbt').onclick = async () => {
+      if (!lastPsbt) return alert('Build/sign psbt first.');
+      try { const res = await timed('pushPsbt', () => window.bitmapWallet.pushPsbt(lastPsbt)); log('out-psbt', res); } catch (e) {}
+    };
+
+    document.getElementById('btn-sign-psbts').onclick = async () => {
+      const raw = (document.getElementById('psbts-hex').value || '').trim();
+      const list = raw.split(/\n+/).map(s => s.trim()).filter(Boolean);
+      const auto = document.getElementById('opt-auto-finalize').checked;
+      try { const res = await timed('signPsbts', () => window.bitmapWallet.signPsbts(list, list.map(() => ({ autoFinalized: auto }))), 'out-psbts'); log('out-psbts', res); } catch (e) {}
+    };
+    document.getElementById('btn-push-psbt-hex').onclick = async () => {
+      const raw = (document.getElementById('psbts-hex').value || '').trim();
+      const first = raw.split(/\n+/).map(s => s.trim()).filter(Boolean)[0];
+      if (!first) return alert('Enter at least one PSBT hex');
+      try { const res = await timed('pushPsbtHex', () => window.bitmapWallet.pushPsbtHex(first), 'out-psbts'); appendLog('out-psbts', 'pushPsbtHex result', res); } catch (e) {}
+    };
+
+    document.getElementById('btn-push-tx').onclick = async () => {
+      const hex = (document.getElementById('raw-hex').value || '').trim();
+      try { const res = await timed('pushTx', () => window.bitmapWallet.pushTx(hex), 'out-push'); log('out-push', res); } catch (e) {}
+    };
+
+    // Data: UTXOs / Inscriptions / Spendable
+    document.getElementById('btn-utxos').onclick = async () => {
+      try { const res = await timed('getUtxos', () => window.bitmapWallet.getUtxos(), 'out-utxos'); log('out-utxos', res); } catch {}
+    };
+    document.getElementById('btn-insc').onclick = async () => {
+      try { const res = await timed('getInscriptions', () => window.bitmapWallet.getInscriptions(), 'out-insc'); log('out-insc', res); } catch {}
+    };
+    document.getElementById('btn-spend').onclick = async () => {
+      const min = Number(document.getElementById('min-spend').value || '1000') || 0;
+      try { const res = await timed('getSpendableUtxos', () => window.bitmapWallet.getSpendableUtxos(min), 'out-spend'); log('out-spend', res); } catch {}
+    };
+
+    // Asset helpers
+    document.getElementById('btn-rares').onclick = async () => {
+      try { const res = await timed('getRareSats', () => window.bitmapWallet.getRareSats(), 'out-rares'); log('out-rares', res); } catch {}
+    };
+    document.getElementById('btn-bitmaps').onclick = async () => {
+      try { const res = await timed('getBitmaps', () => window.bitmapWallet.getBitmaps(), 'out-bitmaps'); log('out-bitmaps', res); } catch {}
+    };
+    document.getElementById('btn-alkanes').onclick = async () => {
+      try { const res = await timed('getAlkanes', () => window.bitmapWallet.getAlkanes(), 'out-alkanes'); log('out-alkanes', res); } catch {}
+    };
+    document.getElementById('btn-runes').onclick = async () => {
+      try { const res = await timed('getRunes', () => window.bitmapWallet.getRunes(), 'out-runes'); log('out-runes', res); } catch {}
+    };
+
+    // Global raw message logging (verbose)
+    window.addEventListener('message', (event) => {
+      const verbose = document.getElementById('opt-verbose').checked;
+      if (!verbose) return;
+      if (event.source !== window) return;
+      const d = event.data;
+      if (!d || d.target !== 'bitmapwallet') return;
+      const copy = { ...d };
+      if (copy.psbt) copy.psbt = `[psbt ${String(copy.psbt).length} chars]`;
+      appendLog('out-psbt', `MSG ${copy.type}`, copy);
+    });
+
+    window.addEventListener('bitmapwallet#initialized', refreshBasics);
+
+    // Subscribe to provider events for easy testing
+    try {
+      window.bitmapWallet.on('accountsChanged', (accs) => {
+        appendLog('out-psbt', 'event accountsChanged', accs);
+        refreshBasics();
+      });
+      window.bitmapWallet.on('networkChanged', (net) => {
+        appendLog('out-psbt', 'event networkChanged', net);
+        refreshBasics();
+      });
+    } catch {}
+  </script>
+</body>
+</html>
