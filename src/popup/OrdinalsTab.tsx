@@ -150,52 +150,67 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
 
   return (
     <div>
-      <h3>Ordinals (Inscriptions)</h3>
-      {/* Controls */}
-      <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
-          <option value="all">All types</option>
+      {/* Compact header */}
+      <div style={{ 
+        display: 'flex', 
+        alignItems: 'center', 
+        gap: 6,
+        marginBottom: 6,
+        padding: '4px 0'
+      }}>
+        <h3 style={{ margin: 0, fontSize: 13, flex: 1, fontWeight: 700 }}>Ordinals</h3>
+        <select 
+          className="select" 
+          value={filter} 
+          onChange={(e) => setFilter(e.target.value as any)}
+          style={{ fontSize: 11, padding: '4px 6px', minWidth: 80 }}
+        >
+          <option value="all">All</option>
           <option value="image">Images</option>
           <option value="text">Text</option>
           <option value="html">HTML</option>
           <option value="video">Video</option>
           <option value="audio">Audio</option>
-          <option value="model">3D / Model</option>
+          <option value="model">3D</option>
           <option value="bitmap">Bitmap</option>
           <option value="parcel">Parcel</option>
           <option value="other">Other</option>
         </select>
-        <div style={{ position: 'relative', flex: 1, minWidth: 160 }}>
-          <input
-            type="text"
-            placeholder="Search inscriptions (id or text)"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            style={{ width: '100%', paddingRight: 28 }}
-          />
-          {query && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              title="Clear search"
-              onClick={() => { setQuery(''); }}
-              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', padding: 2 }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-        <button
-          className="btn-secondary"
-          title="Reset filters"
-          onClick={() => {
-            setFilter('all');
-            setQuery('');
-            try { localStorage.setItem('ordinals.filter', 'all'); } catch {}
-          }}
-        >
-          Reset
-        </button>
+        {(filter !== 'all' || query) && (
+          <button
+            className="btn-secondary"
+            title="Reset filters"
+            onClick={() => {
+              setFilter('all');
+              setQuery('');
+              try { localStorage.setItem('ordinals.filter', 'all'); } catch {}
+            }}
+            style={{ fontSize: 11, padding: '4px 6px' }}
+          >
+            ✕
+          </button>
+        )}
+      </div>
+      {/* Search bar - separate row */}
+      <div style={{ position: 'relative', marginBottom: 6 }}>
+        <input
+          type="text"
+          placeholder="Search by ID or content..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          style={{ width: '100%', paddingRight: 28, fontSize: 12 }}
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            title="Clear search"
+            onClick={() => { setQuery(''); }}
+            style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', padding: 2, fontSize: 18 }}
+          >
+            ×
+          </button>
+        )}
       </div>
 
       {utxosWithInscriptions.length === 0 ? (
@@ -211,7 +226,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
           </div>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, alignItems: 'start', width: '100%' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, alignItems: 'start', width: '100%' }}>
           {orderedUtxos.map((u: any) => {
             // Resolve ids as above for rendering
             const ids: string[] = [];
@@ -347,41 +362,92 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                   onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setModalInscription({ id, outpoint, vout: u.vout }); } }}
                   style={{
                     width: '100%',
-                    aspectRatio: '1 / 1',
+                    height: '171px',
                     overflow: 'hidden',
                     display: 'flex',
                     flexDirection: 'column',
-                    padding: 6,
+                    padding: 0,
                     cursor: 'pointer',
                     position: 'relative',
-                    outline: selectionMode && isSelected ? '2px solid var(--accent)' : undefined,
-                    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
+                    outline: selectionMode && isSelected ? '3px solid var(--accent)' : undefined,
+                    transition: 'transform 0.2s ease, box-shadow 0.2s ease',
+                  }}
+                  onMouseEnter={(e) => {
+                    const overlay = e.currentTarget.querySelector('.inscription-overlay') as HTMLElement;
+                    if (overlay) overlay.style.opacity = '1';
+                  }}
+                  onMouseLeave={(e) => {
+                    const overlay = e.currentTarget.querySelector('.inscription-overlay') as HTMLElement;
+                    if (overlay) overlay.style.opacity = '0';
                   }}
                 >
-                  <VaultPadlock outpoint={outpoint} />
+                  <VaultPadlock outpoint={outpoint} style={{ top: 8, left: 8 }} />
                   {selectionMode && (
                     <label
                       onClick={(e) => { e.stopPropagation(); onToggleSelect && onToggleSelect(outpoint); }}
-                      style={{ position: 'absolute', top: 6, right: 6, zIndex: 2, display: 'inline-flex', alignItems: 'center', gap: 6, background: 'rgba(0,0,0,0.35)', padding: '4px 8px', borderRadius: 8 }}
+                      style={{ position: 'absolute', top: 8, right: 8, zIndex: 3, display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(0,0,0,0.7)', padding: '6px 10px', borderRadius: 6, backdropFilter: 'blur(4px)' }}
                     >
-                      <input type="checkbox" checked={isSelected} readOnly />
-                      <span style={{ fontSize: 12 }}>Select</span>
+                      <input type="checkbox" checked={isSelected} readOnly style={{ margin: 0 }} />
                     </label>
                   )}
-                  {/* Compact header - only essential badges to prevent overflow */}
-                  <div style={{ padding: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'nowrap', overflow: 'hidden' }}>
-                      {metaBadge && <span className="badge" title={metaBadge} style={{ fontSize: 11, padding: '1px 6px', flexShrink: 0 }}>{metaBadge}</span>}
-                      <span className="badge" style={{ fontSize: 11, padding: '1px 6px', flexShrink: 0 }}>#{u.vout}</span>
-                      {rareSats.length > 0 && (
-                        <span className="badge" title="Click for details" style={{ fontSize: 10, padding: '1px 6px', background: '#9333ea', color: 'white', flexShrink: 0 }}>
-                          {pickRareIcon(rareSats[0])} +{rareSats.length}
-                        </span>
-                      )}
-                    </div>
-                    <code className="mono" title={id} style={{ fontSize: 9, lineHeight: 1, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id.slice(0, 12)}…</code>
+                  {/* Minimal top badge overlay */}
+                  <div style={{ 
+                    position: 'absolute',
+                    top: 8,
+                    left: selectionMode ? 48 : 8,
+                    right: selectionMode ? 48 : 8,
+                    zIndex: 2,
+                    display: 'flex',
+                    gap: 4,
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    pointerEvents: 'none'
+                  }}>
+                    {metaBadge && <span className="badge" style={{ fontSize: 10, padding: '2px 6px', background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)' }}>{metaBadge}</span>}
+                    {rareSats.length > 0 && (
+                      <span className="badge" style={{ fontSize: 10, padding: '2px 6px', background: 'rgba(147, 51, 234, 0.9)', color: 'white', backdropFilter: 'blur(4px)' }}>
+                        {pickRareIcon(rareSats[0])} {rareSats.length}
+                      </span>
+                    )}
                   </div>
-                  <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 1 }}>
+                  {/* Bottom overlay with details - expands on hover */}
+                  <div 
+                    className="inscription-overlay"
+                    style={{
+                      position: 'absolute',
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
+                      background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.7) 70%, transparent 100%)',
+                      backdropFilter: 'blur(8px)',
+                      padding: '24px 8px 8px 8px',
+                      zIndex: 2,
+                      opacity: 0,
+                      transition: 'opacity 0.2s ease',
+                      pointerEvents: 'none'
+                    }}
+                  >
+                    <code className="mono" style={{ 
+                      fontSize: 9, 
+                      display: 'block',
+                      marginBottom: 4,
+                      opacity: 0.8,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}>
+                      {id}
+                    </code>
+                    <div style={{ fontSize: 10, opacity: 0.9 }}>UTXO #{u.vout} • {u.value?.toLocaleString() || '?'} sats</div>
+                  </div>
+                  {/* Content area - fills remaining space */}
+                  <div style={{ 
+                    position: 'absolute',
+                    inset: 0,
+                    display: 'grid', 
+                    placeItems: 'center',
+                    zIndex: 1
+                  }}>
                     {(() => {
                       // Show loading skeleton if data not loaded yet
                       if (!data) {

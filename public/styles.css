@@ -11,10 +11,28 @@
   --warn: #f1c40f;
   --err: #e74c3c;
   --shadow: 0 8px 24px rgba(0,0,0,0.35);
+  
+  /* Standardized sizing for 375x600 extension */
+  --extension-width: 375px;
+  --extension-height: 600px;
+  --modal-width: 343px;
+  --modal-height: 568px;
+  --modal-padding: 16px;
+  --scroll-area-height: 240px;
+  --compact-scroll-height: 180px;
 }
 
 * { box-sizing: border-box; }
-html, body { height: 100%; min-width: 320px; min-height: 500px; }
+html, body { 
+  width: 375px;
+  height: 600px;
+  min-width: 375px;
+  min-height: 600px;
+  max-width: 375px;
+  max-height: 600px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
 
 @keyframes fadeIn {
   from { opacity: 0; }
@@ -30,40 +48,63 @@ html, body { height: 100%; min-width: 320px; min-height: 500px; }
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
 }
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 body {
   margin: 0;
   font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
-  background: radial-gradient(1200px 600px at 10% -10%, rgba(255,122,24,0.08), transparent),
-              radial-gradient(900px 500px at 100% 10%, rgba(255,154,60,0.06), transparent),
-              var(--bg);
+  background: var(--bg);
   color: var(--text);
+  width: 375px;
+  height: 600px;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 /* Centered screen utility for lock/onboarding */
+/* Centered layout for modals and auth screens */
 .full-center {
-  min-height: 80vh;
-  display: grid;
-  place-items: center;
+  width: 375px;
+  height: 600px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
 }
 
 /* Layout */
 .container {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 16px;
-  /* Ensure content (like address and tabs) isn't obscured by the fixed bottom nav */
-  padding-bottom: 84px; /* ~height of bottom nav area */
+  width: 375px;
+  height: 600px;
+  margin: 0;
+  padding: 8px;
+  padding-bottom: 60px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Standard page container for auth/modal views */
+.page-container {
+  width: 100%;
+  max-width: 343px;
+  max-height: 568px;
+  overflow-y: auto;
 }
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 6px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .brand-logo { width: clamp(22px, 6vw, 28px); height: auto; display: inline-block; }
 .brand h2 {
@@ -85,9 +126,9 @@ body {
 .card {
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   box-shadow: var(--shadow);
-  padding: 8px 10px; /* reduced to make UI more compact */
+  padding: 8px;
 }
 
 /* Inscription card hover effect */
@@ -99,7 +140,7 @@ body {
   transform: translateY(0);
 }
 
-.section + .section { margin-top: 12px; }
+.section + .section { margin-top: 8px; }
 
 /* Controls */
 button, input {
@@ -114,12 +155,13 @@ button {
   background: linear-gradient(180deg, var(--accent), var(--accent-2));
   color: #111;
   border: none;
-  border-radius: 10px;
-  padding: 10px 14px;
+  border-radius: 8px;
+  padding: 8px 12px;
   cursor: pointer;
   font-weight: 700;
+  font-size: 13px;
   transition: transform 0.08s ease, box-shadow 0.2s ease, filter 0.2s ease;
-  box-shadow: 0 8px 18px rgba(255,122,24,0.25);
+  box-shadow: 0 6px 14px rgba(255,122,24,0.25);
 }
 button:hover { filter: brightness(1.05); }
 button:active { transform: translateY(1px); }
@@ -130,8 +172,9 @@ input[type="password"], input[type="text"] {
   background: #0e1013;
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
   outline: none;
 }
 input::placeholder { color: #6b7280; }
@@ -164,15 +207,15 @@ input::placeholder { color: #6b7280; }
 .icon-btn {
   background: rgba(255,122,24,0.12);
   border: 1px solid rgba(255,122,24,0.25);
-  width: 44px; height: 44px;
+  width: 36px; height: 36px;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 10px;
+  border-radius: 8px;
   color: var(--text);
   cursor: pointer;
 }
 .icon-btn:hover { background: rgba(255,122,24,0.2); }
 .settings { position: relative; }
-.icon-btn svg { width: 24px !important; height: 24px !important; }
+.icon-btn svg { width: 20px !important; height: 20px !important; }
 .menu {
   position: absolute;
   right: 0; top: calc(100% + 8px);
@@ -207,20 +250,25 @@ input::placeholder { color: #6b7280; }
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--border);
-  gap: 4px;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
   appearance: none;
   background: transparent;
   color: var(--muted);
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 10px 12px;
+  padding: 8px 6px;
   cursor: pointer;
   font-weight: 600;
+  font-size: 12px;
   transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
-  border-top-left-radius: 10px;
-  border-top-right-radius: 10px;
+  border-top-left-radius: 8px;
+  border-top-right-radius: 8px;
 }
 .tab:hover {
   color: var(--text);
@@ -356,21 +404,21 @@ input::placeholder { color: #6b7280; }
 .stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 6px;
 }
 .stat {
   background: #0f1216;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 10px 12px;
+  border-radius: 8px;
+  padding: 8px 6px;
 }
 .stat .label {
   color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 6px;
+  font-size: 11px;
+  margin-bottom: 4px;
 }
 .stat .value {
-  font-size: clamp(16px, 2.5vw, 18px);
+  font-size: 15px;
   font-weight: 800;
   color: var(--text);
 }
@@ -384,49 +432,62 @@ input::placeholder { color: #6b7280; }
 .modal-backdrop {
   position: fixed;
   inset: 0;
+  width: 375px;
+  height: 600px;
   background: rgba(0,0,0,0.55);
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   z-index: 30;
 }
 .modal {
-  width: min(520px, calc(100% - 32px));
+  width: 343px;
+  max-height: 568px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
 }
 .modal-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-bottom: 1px solid var(--border);
 }
-.modal-body { padding: 14px; color: var(--text); }
-.modal-actions { padding: 12px 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
+.modal-body { padding: 12px; color: var(--text); overflow-y: auto; flex: 1; min-height: 0; }
+.modal-actions { padding: 10px 12px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; }
 
 /* Bottom navigation */
 .bottom-nav {
   position: fixed;
   left: 0; right: 0; bottom: 0;
-  background: rgba(13,14,16,0.85);
-  backdrop-filter: blur(8px);
+  background: rgba(13,14,16,0.95);
+  backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
-  padding: 8px 12px;
+  padding: 6px 8px;
   display: flex;
-  gap: 10px;
+  gap: 6px;
   justify-content: center;
   z-index: 25;
 }
 .bottom-nav-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  background: rgba(255,122,24,0.12);
+  justify-content: center;
+  gap: 4px;
+  background: rgba(255,122,24,0.1);
   color: var(--text);
-  border: 1px solid rgba(255,122,24,0.25);
-  border-radius: 999px;
-  padding: 8px 14px;
-  font-weight: 700;
+  border: 1px solid rgba(255,122,24,0.2);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-weight: 600;
+  font-size: 11px;
+  min-width: 40px;
+  transition: all 0.2s ease;
 }
-.bottom-nav-btn:hover { background: rgba(255,122,24,0.2); }
+.bottom-nav-btn:hover { 
+  background: rgba(255,122,24,0.2); 
+  transform: translateY(-1px);
+}
 .bottom-nav-btn .icon { display: inline-flex; }

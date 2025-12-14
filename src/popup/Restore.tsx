@@ -84,11 +84,11 @@ export default function Restore({ onReady, onCancel }: { onReady: (payload: { mn
       <div className="mt-8">
         <input type="password" placeholder="Confirm password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
       </div>
-      <div className="row mt-12">
-        <button onClick={handleRestore} disabled={saving}>{saving ? 'Restoring…' : 'Restore'}</button>
-        <button onClick={onCancel}>Cancel</button>
+      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+        <button onClick={handleRestore} disabled={saving} style={{ flex: 1 }}>{saving ? 'Restoring…' : 'Restore Wallet'}</button>
+        <button className="btn-secondary" onClick={onCancel}>Cancel</button>
       </div>
-      {error && <div style={{ color: 'red' }} className="mt-8">{error}</div>}
+      {error && <div style={{ color: 'var(--err)', marginTop: 8, padding: 10, background: 'rgba(231, 76, 60, 0.1)', borderRadius: 8, fontSize: 13 }}>{error}</div>}
     </div>
   );
 }

@@ -209,7 +209,7 @@ export default function App() {
   if (isApprove) {
     return (
       <div className="container full-center">
-        <div className="section card" style={{ width: 'min(520px, 100%)' }}>
+        <div className="section card page-container">
           <Approve />
         </div>
       </div>
@@ -223,12 +223,18 @@ export default function App() {
   if (!mnemonic) {
     return (
       <div className="container full-center">
-        <div className="section card" style={{ width: 'min(520px, 100%)' }}>
+        <div className="section card page-container">
           {showOnboarding ? (
             <Onboarding
               onReady={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowOnboarding(false); setShowRestore(false); }}
+              onCancel={() => setShowOnboarding(false)}
             />
-          ) : hasVault && !showRestore ? (
+          ) : showRestore ? (
+            <Restore
+              onReady={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
+              onCancel={() => { setShowRestore(false); }}
+            />
+          ) : hasVault ? (
             <Unlock
               hasVault={true}
               onUnlocked={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
@@ -245,12 +251,27 @@ export default function App() {
               onRestore={() => setShowRestore(true)}
             />
           ) : (
-            showRestore || !hasVault ? (
-              <Restore
-                onReady={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
-                onCancel={() => { setShowRestore(false); }}
-              />
-            ) : null
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ textAlign: 'center' }}>
+                <h2 style={{ margin: '0 0 8px 0' }}>Welcome to BitmapWallet</h2>
+                <p style={{ margin: 0, opacity: 0.8, fontSize: 14 }}>Get started by creating a new wallet or restoring an existing one</p>
+              </div>
+              <div style={{ display: 'grid', gap: 12 }}>
+                <button 
+                  onClick={() => setShowOnboarding(true)}
+                  style={{ padding: '16px 20px', fontSize: 15 }}
+                >
+                  Create New Wallet
+                </button>
+                <button 
+                  className="btn-secondary" 
+                  onClick={() => setShowRestore(true)}
+                  style={{ padding: '16px 20px', fontSize: 15 }}
+                >
+                  Restore Existing Wallet
+                </button>
+              </div>
+            </div>
           )}
         </div>
       </div>

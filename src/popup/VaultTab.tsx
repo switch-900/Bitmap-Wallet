@@ -64,7 +64,7 @@ export default function VaultTab({ utxoData }: { utxoData: any[] }) {
         </label>
       </div>
       <div className="subtitle" style={{ marginTop: 4 }}>Vaulted Assets</div>
-      <div className="card" style={{ padding: 12, maxHeight: 280, overflowY: 'auto' }}>
+      <div className="card" style={{ padding: 12, maxHeight: 240, overflowY: 'auto' }}>
         {assets.length === 0 ? (
           <div>
             <div className="row" style={{ alignItems: 'center', gap: 8, marginBottom: 6 }}>

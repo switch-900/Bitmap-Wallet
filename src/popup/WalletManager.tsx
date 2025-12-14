@@ -361,40 +361,72 @@ export default function WalletManager({ setAddress, address, setUtxoData, mnemon
   return (
     <div>
       {address && (
-        <div className="mt-12">
-          <div className="kv">
-            <div>Address:</div>
-            <div className="row" ref={addrRef} style={{ position: 'relative' }}>
-              <button className="btn-secondary" onClick={() => setMenuOpen(o => !o)}>
-                <code className="mono wrap-anywhere">{truncateMiddle(address)}</code>
-              </button>
-              <button onClick={() => navigator.clipboard.writeText(address)}>Copy</button>
-              {menuOpen && (
-                <div className="menu" style={{ left: 0, right: 'auto' }}>
-                  {profiles.map((p) => (
-                    <button key={p.id} className="menu-item" onClick={() => handleSelectProfile(p.id)}>
-                      {p.accountIndex + 1}. {p.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+        <div style={{ marginTop: 6 }}>
+          {/* Compact address bar with profile selector */}
+          <div className="row" ref={addrRef} style={{ position: 'relative', gap: 4, alignItems: 'center' }}>
+            <button 
+              className="btn-secondary" 
+              onClick={() => setMenuOpen(o => !o)}
+              style={{ 
+                flex: 1, 
+                padding: '6px 8px', 
+                fontSize: 12, 
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              <code className="mono" style={{ fontSize: 11 }}>{truncateMiddle(address, 7, 5)}</code>
+            </button>
+            <button 
+              onClick={() => navigator.clipboard.writeText(address)}
+              style={{ padding: '6px 10px', fontSize: 12, flexShrink: 0 }}
+            >
+              Copy
+            </button>
+            {menuOpen && (
+              <div className="menu" style={{ left: 0, right: 'auto', top: 'calc(100% + 4px)' }}>
+                {profiles.map((p) => (
+                  <button key={p.id} className="menu-item" onClick={() => handleSelectProfile(p.id)}>
+                    {p.accountIndex + 1}. {p.name}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <div className="stats mt-12">
-            <div className="stat">
-              <div className="label">Spendable</div>
-              <div className="value">{spendableBalance} sats</div>
+          
+          {/* Inline compact balance display */}
+          <div style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: 12, 
+            marginTop: 6, 
+            padding: '6px 8px',
+            background: 'rgba(255, 122, 24, 0.05)',
+            borderRadius: 6,
+            fontSize: 11
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ opacity: 0.7 }}>Spendable:</span>
+              <span className="mono" style={{ fontWeight: 700, color: 'var(--ok)' }}>{spendableBalance.toLocaleString()}</span>
             </div>
-            <div className="stat">
-              <div className="label">Pending</div>
-              <div className="value">{pendingBalance} sats</div>
-            </div>
-            <div className="stat">
-              <div className="label">Unspendable (assets)</div>
-              <div className="value">{assetLockedBalance} sats</div>
-            </div>
+            {(pendingBalance > 0 || assetLockedBalance > 0) && (
+              <div style={{ opacity: 0.5, fontSize: 10 }}>|</div>
+            )}
+            {pendingBalance > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ opacity: 0.7 }}>Pending:</span>
+                <span className="mono" style={{ fontWeight: 600, color: 'var(--warn)' }}>{pendingBalance.toLocaleString()}</span>
+              </div>
+            )}
+            {assetLockedBalance > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span style={{ opacity: 0.7 }}>Assets:</span>
+                <span className="mono" style={{ fontWeight: 600, opacity: 0.8 }}>{assetLockedBalance.toLocaleString()}</span>
+              </div>
+            )}
           </div>
-          <div className="subtitle mt-8">Unconfirmed UTXOs and asset-bearing UTXOs are excluded from spendable.</div>
         </div>
       )}
       {/* Auto-refresh on address set and on new blocks; manual button removed */}

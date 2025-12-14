@@ -490,7 +490,7 @@ export default function SendAssetModal({
                   <button type="button" className="btn-secondary" onClick={() => selectAll(false)}>Clear all</button>
                 </div>
 
-                <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10, padding: 8 }}>
+                <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10, padding: 8 }}>
                   {assets.length === 0 ? (
                     <div style={{ color: 'var(--muted)' }}>No inscriptions found.</div>
                   ) : (

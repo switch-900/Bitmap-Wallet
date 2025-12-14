@@ -84,7 +84,7 @@ export default function InscriptionModal({ id, data, rareSats, outpoint, vout, o
           border: '1px solid var(--border)',
           borderRadius: 16,
           padding: 20,
-          maxWidth: 640,
+          maxWidth: 560,
           width: '100%',
           margin: 'auto',
           position: 'relative',

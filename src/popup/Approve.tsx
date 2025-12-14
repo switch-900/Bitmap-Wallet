@@ -594,26 +594,47 @@ export default function Approve() {
 
   return (
     <div className="section approve-root" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', gap: 8 }}>
-      <h3>Approve Request</h3>
-      <div className="kv mt-12">
-        <div>Origin:</div>
-        <code className="mono">{origin}</code>
-        <div>Method:</div>
-        <code className="mono">{method}</code>
-        {method === 'connect' ? (
-          <>
-            <div>Request:</div>
-            <div style={{ maxWidth: 320 }}>
-              <ul style={{ margin: 0, paddingLeft: 18 }}>
-                <li>Read your public address</li>
-                <li>Read current network</li>
-              </ul>
-            </div>
-          </>
-        ) : params ? (
-          <RawParamsToggle params={params} />
-        ) : null}
+      {/* Compact header */}
+      <div style={{ 
+        display: 'flex', 
+        alignItems: 'center', 
+        justifyContent: 'space-between',
+        gap: 12,
+        padding: '8px 12px',
+        background: 'rgba(255, 122, 24, 0.05)',
+        borderRadius: 8,
+        borderLeft: '3px solid var(--accent)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="20" height="20" style={{ color: 'var(--accent)' }}>
+            <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
+          </svg>
+          <div>
+            <div style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)' }}>Approve Request</div>
+            <div style={{ fontSize: 11, color: 'var(--muted)', fontFamily: 'monospace' }}>{origin}</div>
+          </div>
+        </div>
+        <span className="badge" style={{ fontSize: 11, padding: '3px 8px' }}>{method}</span>
       </div>
+
+      {/* Request details - only show for connect or params */}
+      {method === 'connect' && (
+        <div style={{ 
+          padding: '8px 12px', 
+          background: 'var(--bg-elev)', 
+          borderRadius: 6,
+          fontSize: 12
+        }}>
+          <div style={{ color: 'var(--muted)', marginBottom: 4 }}>Permissions requested:</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginLeft: 12 }}>
+            <div>• Read your public address</div>
+            <div>• Read current network</div>
+          </div>
+        </div>
+      )}
+      {params && method !== 'connect' && method !== 'signPsbt' && method !== 'signAndPushPsbt' && method !== 'signPsbts' && (
+        <RawParamsToggle params={params} />
+      )}
 
         {(method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo && (
           <>
@@ -905,7 +926,7 @@ export default function Approve() {
               <div>Expected address:</div>
               <code className="mono" style={{ overflowWrap: 'anywhere' }}>{signPreview.expectedAddress}</code>
             </div>
-            <div className="mt-8" style={{ maxHeight: 160, overflowY: 'auto' }}>
+            <div className="mt-8" style={{ maxHeight: 180, overflowY: 'auto' }}>
               {signPreview.perInput.map((p) => (
                 <div key={p.index} className="row" style={{ justifyContent: 'space-between', gap: 12 }}>
                   <div>Input #{p.index} ({p.type})</div>
@@ -917,27 +938,58 @@ export default function Approve() {
           </div>
         )}
 
-      {(method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage') && (!mnemonic) && (
-        <div className="mt-12">
-          <div className="subtitle">Unlock required</div>
-          <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          <div className="row mt-8">
-            <button className="btn-primary" onClick={tryUnlock} disabled={!password}>Unlock</button>
+      {/* Compact unlock section */}
+      {((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage') && (!mnemonic)) || (method === 'connect' && locked) ? (
+        <div style={{ 
+          padding: '10px 12px',
+          background: 'var(--bg-elev)',
+          borderRadius: 8,
+          border: '1px solid var(--border)'
+        }}>
+          <div style={{ 
+            display: 'flex', 
+            alignItems: 'center', 
+            gap: 8,
+            marginBottom: 8
+          }}>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16" style={{ color: 'var(--muted)' }}>
+              <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM9 8V6c0-1.66 1.34-3 3-3s3 1.34 3 3v2H9z"/>
+            </svg>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>Unlock required</span>
           </div>
+          <input 
+            type="password" 
+            placeholder="Enter your password" 
+            value={password} 
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyPress={(e) => e.key === 'Enter' && password && tryUnlock()}
+            style={{ marginBottom: 8 }}
+          />
+          <button 
+            className="btn-primary" 
+            onClick={tryUnlock} 
+            disabled={!password}
+            style={{ width: '100%', padding: '8px' }}
+          >
+            Unlock
+          </button>
         </div>
-      )}
+      ) : null}
 
-      {method === 'connect' && locked && (
-        <div className="mt-12">
-          <div className="subtitle">Unlock to connect</div>
-          <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} />
-          <div className="row mt-8">
-            <button className="btn-primary" onClick={tryUnlock} disabled={!password}>Unlock</button>
-          </div>
-        </div>
-      )}
-
-      <div className="row mt-12" style={{ justifyContent: 'center', gap: 12 }}>
+      {/* Action buttons */}
+      <div style={{ 
+        display: 'grid',
+        gridTemplateColumns: '1fr 1fr',
+        gap: 8,
+        marginTop: 8
+      }}>
+        <button
+          className="btn-secondary"
+          onClick={handleReject}
+          style={{ padding: '10px' }}
+        >
+          Reject
+        </button>
         <button
           className="btn-primary"
           onClick={handleApprove}
@@ -950,20 +1002,20 @@ export default function Approve() {
             (method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0) 
               ? 'Blocked: PSBT has no outputs (would burn all inputs as fee)' 
               : ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo?.hasAssetRisk && !(psbtInfo as any).isInscriptionPattern)
-                ? 'BLOCKED: Assets would be spent as fees! This transaction has asset-bearing inputs but no matching outputs to preserve them.'
+                ? 'BLOCKED: Assets would be spent as fees!'
                 : ((psbtInfo as any)?.isInscriptionPattern)
-                  ? 'WARNING: Inscription operation detected. Review carefully before approving.'
+                  ? 'WARNING: Inscription operation - review carefully'
                   : undefined
           }
-          style={
-            (psbtInfo as any)?.isInscriptionPattern 
+          style={{
+            padding: '10px',
+            ...((psbtInfo as any)?.isInscriptionPattern 
               ? { backgroundColor: '#f59e0b', borderColor: '#d97706' } 
-              : undefined
-          }
+              : {})
+          }}
         >
-          Approve {(psbtInfo as any)?.isInscriptionPattern && '(Inscription Op)'}
+          {(psbtInfo as any)?.isInscriptionPattern ? '⚠️ Approve' : 'Approve'}
         </button>
-        <button className="btn-secondary" onClick={handleReject}>Reject</button>
       </div>
 
   {/* Vault passcode modal for PSBT approvals touching vaulted assets */}
@@ -1000,7 +1052,7 @@ function RawParamsToggle({ params }: { params: any }) {
           <button className="btn-secondary" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Show'}</button>
         </div>
         {open && (
-          <div className="card" style={{ maxHeight: 220, overflowY: 'auto', overflowX: 'hidden' }}>
+          <div className="card" style={{ maxHeight: 240, overflowY: 'auto', overflowX: 'hidden' }}>
             <pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: 0, overflowWrap: 'anywhere' }}>{JSON.stringify(params, null, 2)}</pre>
           </div>
         )}
