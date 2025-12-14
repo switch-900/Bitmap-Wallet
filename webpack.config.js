@@ -13,6 +13,7 @@ module.exports = (env, argv) => {
       background: ['./src/setPublicPath.ts', './src/background.ts'],
       content: ['./src/setPublicPath.ts', './src/content/index.ts'],
       inpage: './src/inpage/index.ts',
+      btcapi: './src/inpage/btcapi.ts',
     },
     output: {
       path: path.resolve(__dirname, 'dist'),

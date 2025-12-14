@@ -4,9 +4,13 @@ import * as ecc from '@bitcoinerlab/secp256k1';
 import { storage } from '../utils/storage';
 import { decryptMnemonic } from '../utils/secureStorage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
-import { deriveTaprootKeypairFromSeed, signAllInputs, signMatchingInputs, pickSigningNodeForPsbt, enrichInputsForSigning, detectInputTypeFromScript, pushPsbt as pushPsbtUtil } from '../utils/psbt';
-import { fetchOrdinals } from '../utils/api';
+import { deriveTaprootKeypairFromSeed, signMatchingInputs, pickSigningNodeForPsbt, enrichInputsForSigning, detectInputTypeFromScript, pushPsbt as pushPsbtUtil } from '../utils/psbt';
+import { checkUtxoForAssets } from '../utils/utxoFilter';
 import PsbtSummary from './PsbtSummary';
+import PsbtFriendlyView from './PsbtFriendlyView';
+import VaultAuthModal from './VaultAuthModal';
+import { actionRequires2FA } from '../utils/vault';
+import { psbtRequires2FA } from '../utils/vault2fa';
 
 bitcoin.initEccLib(ecc as any);
 
@@ -30,7 +34,9 @@ export default function Approve() {
     totalOut: number; 
     totalIn?: number; 
     fee?: number; 
-    hasAssetRisk?: boolean; 
+    hasAssetRisk?: boolean;
+    assetInputs?: Array<{ txid: string; vout: number; value: number; assets: any }>;
+    assetOutputs?: Array<{ index: number; value: number; address?: string; isTaproot?: boolean }>;
     decoded?: any 
   }>(null);
   const [signPreview, setSignPreview] = useState<null | {
@@ -42,6 +48,9 @@ export default function Approve() {
   }>(null);
   const [successTxId, setSuccessTxId] = useState<string | null>(null);
   const [networkSettings, setNetworkSettings] = useState<'mainnet' | 'testnet'>('mainnet');
+  const [vaultAuthOpen, setVaultAuthOpen] = useState(false);
+  const [pendingApproval, setPendingApproval] = useState<null | { method: 'signPsbt' | 'signAndPushPsbt' | 'signPsbts'; params: any }>(null);
+  const [vaultAuthSatisfied, setVaultAuthSatisfied] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -125,24 +134,139 @@ export default function Approve() {
           );
         });
 
-        // Asset risk check: query ordinals /r/utxo for a few inputs, warn if any inscription present
+        // Asset risk check: Detect if assets are being SPENT AS FEES (not transferred safely)
+        // BUT: Allow valid inscription patterns (reinscriptions, parent provenance, commits)
         try {
           const settings = (await storage.get<any>('settings')) || {};
           const network = settings.network === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
           const isHex = /^[0-9a-fA-F]+$/.test(base64OrHex);
           const psbt = isHex ? bitcoin.Psbt.fromBuffer(Buffer.from(base64OrHex, 'hex'), { network }) : bitcoin.Psbt.fromBase64(base64OrHex, { network });
           let hasAssetRisk = false;
+          let isInscriptionPattern = false;
+          let inscriptionPatternReason = '';
+          const assetInputs: Array<{ txid: string; vout: number; assets: any; value: number }> = [];
           const txInputs: any[] = (psbt as any).txInputs || [];
-          await Promise.all(txInputs.slice(0, 6).map(async (ti) => {
-            try {
-              const txid = Buffer.from(ti.hash).reverse().toString('hex');
-              const vout = ti.index;
-              const outpoint = `${txid}:${vout}`;
-              const o = await fetchOrdinals(outpoint);
-              if (o && ((Array.isArray(o) && o.length) || (o?.inscriptions && o.inscriptions.length))) hasAssetRisk = true;
-            } catch {}
-          }));
-          setPsbtInfo(prev => prev ? { ...prev, hasAssetRisk } : prev);
+          
+          // Check ALL inputs for ANY assets (inscriptions, runes, alkanes, rare sats)
+          if (netName === 'mainnet') {
+            await Promise.all(txInputs.map(async (ti, idx) => {
+              try {
+                const txid = Buffer.from(ti.hash).reverse().toString('hex');
+                const vout = ti.index;
+                const witnessUtxo = (psbt.data.inputs[idx] as any)?.witnessUtxo;
+                const value = witnessUtxo ? witnessUtxo.value : 0;
+                
+                // Use comprehensive asset detection
+                const analysis = await checkUtxoForAssets(txid, vout, value);
+                if (analysis && (
+                  analysis.hasInscriptions ||
+                  analysis.hasRunes ||
+                  analysis.hasAlkanes ||
+                  analysis.hasRareSats
+                )) {
+                  assetInputs.push({ txid, vout, assets: analysis, value });
+                }
+              } catch {}
+            }));
+
+            // If we found asset inputs, check for valid inscription patterns
+            if (assetInputs.length > 0) {
+              const outputs = psbt.txOutputs;
+              const assetOutputs: Array<{ index: number; value: number; address?: string; isTaproot?: boolean }> = [];
+              const taprootOutputs: number[] = [];
+              
+              // Detect taproot (P2TR) outputs (likely inscription commits/reveals)
+              for (let i = 0; i < outputs.length; i++) {
+                const out = outputs[i];
+                const isTaproot = out.script.length === 34 && out.script[0] === 0x51 && out.script[1] === 0x20;
+                if (isTaproot) {
+                  taprootOutputs.push(i);
+                }
+              }
+
+              // Pattern 1: Taproot outputs present → likely inscription commit/reveal
+              if (taprootOutputs.length > 0) {
+                isInscriptionPattern = true;
+                inscriptionPatternReason = `Taproot outputs detected (${taprootOutputs.length}) - likely inscription commit/reveal`;
+              }
+
+              // Pattern 2: Check for parent returns (output value+address matches input)
+              const inputAddresses = new Set<string>();
+              for (let idx = 0; idx < txInputs.length; idx++) {
+                try {
+                  const witnessUtxo = (psbt.data.inputs[idx] as any)?.witnessUtxo;
+                  if (witnessUtxo?.script) {
+                    const addr = bitcoin.address.fromOutputScript(witnessUtxo.script, network);
+                    inputAddresses.add(addr);
+                  }
+                } catch {}
+              }
+
+              const parentReturns: Array<{ inputIdx: number; outputIdx: number; value: number; address: string }> = [];
+              for (let i = 0; i < outputs.length; i++) {
+                const out = outputs[i];
+                try {
+                  const addr = bitcoin.address.fromOutputScript(out.script, network);
+                  // Check if this output returns to an input address with matching value
+                  const matchingAssetInput = assetInputs.find(ai => ai.value === out.value);
+                  if (matchingAssetInput && inputAddresses.has(addr)) {
+                    parentReturns.push({ inputIdx: -1, outputIdx: i, value: out.value, address: addr });
+                  }
+                } catch {}
+              }
+
+              if (parentReturns.length > 0 && !isInscriptionPattern) {
+                isInscriptionPattern = true;
+                inscriptionPatternReason = `Parent provenance detected (${parentReturns.length} return outputs) - inscription consumed and returned`;
+              }
+
+              // Pattern 3: Look for outputs that match asset input values (postage preservation)
+              for (let i = 0; i < outputs.length; i++) {
+                const out = outputs[i];
+                const outValue = out.value;
+                const isTaproot = out.script.length === 34 && out.script[0] === 0x51 && out.script[1] === 0x20;
+                
+                // Check if this output value matches any asset input (likely asset transfer)
+                const matchingAssetInput = assetInputs.find(ai => ai.value === outValue);
+                if (matchingAssetInput) {
+                  try {
+                    const addr = bitcoin.address.fromOutputScript(out.script, network);
+                    assetOutputs.push({ index: i, value: outValue, address: addr, isTaproot });
+                  } catch {}
+                }
+              }
+
+              // Pattern 4: Check for inscription script in witness data (OP_FALSE OP_IF "ord" ...)
+              const hasInscriptionScript = (psbt.data.inputs || []).some((input: any) => {
+                const witness = input.finalScriptWitness || input.tapScriptSig;
+                if (!witness) return false;
+                const witnessStr = Buffer.isBuffer(witness) ? witness.toString('hex') : JSON.stringify(witness);
+                return witnessStr.includes('0063') || witnessStr.includes('6f7264'); // OP_FALSE OP_IF "ord"
+              });
+
+              if (hasInscriptionScript && !isInscriptionPattern) {
+                isInscriptionPattern = true;
+                inscriptionPatternReason = 'Inscription script detected in witness data';
+              }
+
+              // RISK: If asset inputs found but no matching outputs AND no inscription pattern → assets being spent as fees!
+              if (assetOutputs.length === 0 && !isInscriptionPattern) {
+                hasAssetRisk = true;
+              }
+
+              setPsbtInfo(prev => prev ? { 
+                ...prev, 
+                hasAssetRisk, 
+                isInscriptionPattern,
+                inscriptionPatternReason,
+                assetInputs,
+                assetOutputs 
+              } : prev);
+            } else {
+              setPsbtInfo(prev => prev ? { ...prev, hasAssetRisk: false } : prev);
+            }
+          }
         } catch {}
       } catch {
         setPsbtInfo(null);
@@ -219,14 +343,40 @@ export default function Approve() {
         if (!mnemonic) { setLocked(true); setError('Unlock required.'); return; }
         const settings = (await storage.get<any>('settings')) || {};
         const network = settings.network === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
-        const base64 = params?.psbt;
-        if (typeof base64 !== 'string') throw new Error('Missing psbt');
-  const psbt = bitcoin.Psbt.fromBase64(base64, { network });
+        const psbtInput = params?.psbt;
+        if (typeof psbtInput !== 'string') throw new Error('Missing psbt');
+        
+        // Detect format: hex or base64
+        const isHex = /^[0-9a-fA-F]+$/.test(psbtInput);
+        const inputFormat = isHex ? 'hex' : 'base64';
+        const psbt = isHex 
+          ? bitcoin.Psbt.fromBuffer(Buffer.from(psbtInput, 'hex'), { network })
+          : bitcoin.Psbt.fromBase64(psbtInput, { network });
   // Ensure inputs are complete to allow matching and signing
   await enrichInputsForSigning(psbt, settings.network === 'testnet' ? 'testnet' : 'mainnet');
   // Fail fast on unsupported input types (non-P2TR) for now
   const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
   if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
+
+        // 2FA: If PSBT includes any vaulted inputs and vault 2FA is enabled, prompt before signing
+        try {
+          const { required, outpoints } = await psbtRequires2FA(psbt);
+          if (!vaultAuthSatisfied && required) {
+            setPendingApproval({ method, params });
+            setVaultAuthOpen(true);
+            return; // wait for passcode
+          }
+        } catch {}
+
+        // Defense-in-depth: final pre-sign assert just before signing
+        try {
+          const { required, outpoints } = await psbtRequires2FA(psbt);
+          if (!vaultAuthSatisfied && required) {
+            setPendingApproval({ method, params });
+            setVaultAuthOpen(true);
+            return; // wait for passcode
+          }
+        } catch {}
 
         // Gather candidate account indexes: current profile, all profiles, and a tiny fallback scan 0..4
         const profiles = (await storage.get<any[]>('walletProfiles')) || [];
@@ -255,7 +405,8 @@ export default function Approve() {
         }
         if (method === 'signPsbt') {
           // Optional auto-broadcast after sign (does not change return type)
-          const signedBase64 = psbt.toBase64();
+          // Return in same format as received for compatibility
+          const signedResult = inputFormat === 'hex' ? psbt.toBuffer().toString('hex') : psbt.toBase64();
           let broadcastTxId: string | undefined = undefined;
           try {
             const autoBroadcast = (settings.autoBroadcastAfterSign !== false);
@@ -267,7 +418,7 @@ export default function Approve() {
               broadcastTxId = res.txid;
             }
           } catch (e) { /* ignore broadcast errors here; still return signed PSBT */ }
-          chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: signedBase64 });
+          chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: signedResult });
           if (broadcastTxId) {
             // Show success UI if auto-broadcast succeeded
             setSuccessTxId(broadcastTxId);
@@ -301,6 +452,26 @@ export default function Approve() {
         const list: unknown = params?.psbtHexs;
         if (!Array.isArray(list) || list.some((s) => typeof s !== 'string')) throw new Error('psbtHexs must be string[]');
         const optionsArr: any[] = Array.isArray(params?.options) ? params.options : [];
+
+        // 2FA: if any PSBT in the batch touches vaulted assets and vault 2FA is enabled, prompt once
+        try {
+          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+          const combinedKeys = new Set<string>();
+          for (const hex of (list as string[])) {
+            try {
+              const buf = Buffer.from(hex, 'hex');
+              const psbt = bitcoin.Psbt.fromBuffer(buf, { network });
+              await enrichInputsForSigning(psbt, netName);
+              const { outpoints } = await psbtRequires2FA(psbt);
+              for (const k of outpoints) combinedKeys.add(k);
+            } catch {}
+          }
+          if (!vaultAuthSatisfied && await actionRequires2FA(Array.from(combinedKeys))) {
+            setPendingApproval({ method: 'signPsbts', params });
+            setVaultAuthOpen(true);
+            return; // wait for passcode
+          }
+        } catch {}
 
   // Prepare profile candidates and seed for per-PSBT picking
   const profiles = (await storage.get<any[]>('walletProfiles')) || [];
@@ -440,17 +611,287 @@ export default function Approve() {
             </div>
           </>
         ) : params ? (
-          <>
-            <div>Params:</div>
-            <div className="card" style={{ maxHeight: 220, overflowY: 'auto', overflowX: 'hidden' }}>
-              <pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: 0, overflowWrap: 'anywhere' }}>{JSON.stringify(params, null, 2)}</pre>
-            </div>
-          </>
+          <RawParamsToggle params={params} />
         ) : null}
       </div>
 
         {(method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo && (
-          <PsbtSummary info={psbtInfo as any} multiCount={multiCount} />
+          <>
+            {psbtInfo.hasAssetRisk && !(psbtInfo as any).isInscriptionPattern && (
+              <div className="card mt-8" style={{ 
+                backgroundColor: '#fef2f2', 
+                border: '2px solid #ef4444',
+                padding: '10px'
+              }}>
+                <div style={{ 
+                  fontWeight: 'bold', 
+                  fontSize: '13px', 
+                  marginBottom: '6px',
+                  color: '#991b1b',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  <span style={{ fontSize: '16px' }}>🛑</span>
+                  <span>Asset Protection: Transaction Blocked</span>
+                </div>
+                <div style={{ fontSize: '11px', color: '#7f1d1d', lineHeight: '1.4' }}>
+                  <div style={{ marginBottom: '6px' }}>
+                    This transaction would <strong>destroy {psbtInfo.assetInputs?.length || 0} asset-bearing UTXO(s)</strong> as transaction fees.
+                  </div>
+                  <div style={{ 
+                    backgroundColor: '#fee2e2',
+                    padding: '6px',
+                    borderRadius: '4px',
+                    fontSize: '10px'
+                  }}>
+                    ⚠️ Assets must be transferred to outputs with matching postage values. This transaction has no matching outputs.
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {(psbtInfo as any).isInscriptionPattern && (
+              <div className="card mt-8" style={{ 
+                backgroundColor: '#fffbeb', 
+                border: '2px solid #fbbf24',
+                padding: '10px'
+              }}>
+                <div style={{ 
+                  fontWeight: 'bold', 
+                  fontSize: '13px', 
+                  marginBottom: '6px',
+                  color: '#92400e',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  <span style={{ fontSize: '16px' }}>⚠️</span>
+                  <span>Inscription Operation Detected</span>
+                </div>
+                <div style={{ fontSize: '11px', color: '#78350f', lineHeight: '1.4' }}>
+                  <div style={{ marginBottom: '6px' }}>
+                    <strong>Pattern:</strong> {(psbtInfo as any).inscriptionPatternReason}
+                  </div>
+                  <div style={{ marginBottom: '6px' }}>
+                    <strong>Asset inputs:</strong> {psbtInfo.assetInputs?.length || 0}
+                  </div>
+                  <div style={{ 
+                    backgroundColor: '#fef3c7',
+                    padding: '6px',
+                    borderRadius: '4px',
+                    marginTop: '6px',
+                    fontSize: '10px'
+                  }}>
+                    💡 Inscription operations intentionally consume assets as inputs. Review the flow below carefully before approving.
+                  </div>
+                </div>
+              </div>
+            )}
+            
+            {!psbtInfo.hasAssetRisk && psbtInfo.assetInputs && psbtInfo.assetInputs.length > 0 && (
+              <div className="card mt-8" style={{ 
+                backgroundColor: (psbtInfo as any).isInscriptionPattern ? '#fff7ed' : '#eff6ff', 
+                border: `2px solid ${(psbtInfo as any).isInscriptionPattern ? '#fdba74' : '#93c5fd'}`,
+                padding: '12px'
+              }}>
+                <div style={{ 
+                  fontWeight: 'bold', 
+                  fontSize: '14px', 
+                  marginBottom: '10px',
+                  color: (psbtInfo as any).isInscriptionPattern ? '#9a3412' : '#1e40af',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  {(psbtInfo as any).isInscriptionPattern ? '📝' : '📦'} Asset Flow Tracking
+                </div>
+                
+                {/* Compact Input → Output Flow */}
+                <div style={{ display: 'grid', gap: '8px' }}>
+                  {psbtInfo.assetInputs.map((ai, idx) => {
+                    // Find matching output by value (postage preservation)
+                    const matchingOutput = psbtInfo.assetOutputs?.find((ao: any) => ao.value === ai.value);
+                    
+                    return (
+                      <div key={idx} style={{ 
+                        backgroundColor: 'white',
+                        border: '1px solid #e5e7eb',
+                        borderRadius: '6px',
+                        padding: '8px',
+                        fontSize: '12px'
+                      }}>
+                        {/* Input */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                          <div style={{ 
+                            backgroundColor: '#fee2e2', 
+                            color: '#991b1b',
+                            padding: '2px 6px',
+                            borderRadius: '3px',
+                            fontSize: '10px',
+                            fontWeight: 'bold',
+                            minWidth: '28px',
+                            textAlign: 'center'
+                          }}>
+                            IN
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ 
+                              fontFamily: 'monospace', 
+                              fontSize: '10px',
+                              color: '#6b7280',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap'
+                            }}>
+                              {ai.txid.slice(0, 12)}...:{ai.vout}
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '3px' }}>
+                              {ai.assets.hasInscriptions && <span style={{ backgroundColor: '#fed7aa', color: '#9a3412', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>📝 Inscription</span>}
+                              {ai.assets.hasRunes && <span style={{ backgroundColor: '#ddd6fe', color: '#5b21b6', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>🏛️ Rune</span>}
+                              {ai.assets.hasAlkanes && <span style={{ backgroundColor: '#d1fae5', color: '#065f46', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>⚗️ Alkane</span>}
+                              {ai.assets.hasRareSats && <span style={{ backgroundColor: '#fbcfe8', color: '#9f1239', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>💎 Rare</span>}
+                            </div>
+                          </div>
+                          <div style={{ 
+                            fontFamily: 'monospace',
+                            fontSize: '11px',
+                            fontWeight: 'bold',
+                            color: '#374151'
+                          }}>
+                            {ai.value}
+                          </div>
+                        </div>
+
+                        {/* Flow Arrow */}
+                        <div style={{ 
+                          display: 'flex', 
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          margin: '4px 0',
+                          color: matchingOutput ? '#10b981' : '#f59e0b'
+                        }}>
+                          <div style={{ 
+                            height: '1px', 
+                            flex: 1, 
+                            backgroundColor: matchingOutput ? '#10b981' : '#f59e0b',
+                            opacity: 0.3
+                          }} />
+                          <span style={{ 
+                            margin: '0 6px',
+                            fontSize: '14px'
+                          }}>
+                            {matchingOutput ? '↓' : '⚠️'}
+                          </span>
+                          <div style={{ 
+                            height: '1px', 
+                            flex: 1, 
+                            backgroundColor: matchingOutput ? '#10b981' : '#f59e0b',
+                            opacity: 0.3
+                          }} />
+                        </div>
+
+                        {/* Output */}
+                        {matchingOutput ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <div style={{ 
+                              backgroundColor: '#dcfce7', 
+                              color: '#166534',
+                              padding: '2px 6px',
+                              borderRadius: '3px',
+                              fontSize: '10px',
+                              fontWeight: 'bold',
+                              minWidth: '28px',
+                              textAlign: 'center'
+                            }}>
+                              OUT
+                            </div>
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ 
+                                fontFamily: 'monospace', 
+                                fontSize: '10px',
+                                color: '#6b7280',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}>
+                                {matchingOutput.address 
+                                  ? `${matchingOutput.address.slice(0, 16)}...${matchingOutput.address.slice(-8)}`
+                                  : `Output #${matchingOutput.index}`}
+                              </div>
+                              {matchingOutput.isTaproot && (
+                                <div style={{ fontSize: '9px', color: '#9333ea', marginTop: '2px' }}>
+                                  Taproot {(psbtInfo as any).isInscriptionPattern && '(Inscription)'}
+                                </div>
+                              )}
+                            </div>
+                            <div style={{ 
+                              fontFamily: 'monospace',
+                              fontSize: '11px',
+                              fontWeight: 'bold',
+                              color: '#166534'
+                            }}>
+                              {matchingOutput.value}
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ 
+                            fontSize: '10px', 
+                            color: '#d97706',
+                            textAlign: 'center',
+                            fontStyle: 'italic'
+                          }}>
+                            {(psbtInfo as any).isInscriptionPattern 
+                              ? 'Consumed in inscription operation' 
+                              : 'No matching output found'}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Summary Footer */}
+                <div style={{ 
+                  marginTop: '10px', 
+                  paddingTop: '8px',
+                  borderTop: '1px solid #e5e7eb',
+                  fontSize: '11px',
+                  color: (psbtInfo as any).isInscriptionPattern ? '#9a3412' : '#1e40af',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px'
+                }}>
+                  {(psbtInfo as any).isInscriptionPattern ? (
+                    <>
+                      <span>⚠️</span>
+                      <span>{psbtInfo.assetInputs.length} asset input(s) → Inscription operation</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>✓</span>
+                      <span>{psbtInfo.assetInputs.length} asset(s) transferred safely</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+            
+            <PsbtFriendlyView
+              inputs={(psbtInfo as any).inputs}
+              outputs={psbtInfo.outputs}
+              totalIn={(psbtInfo as any).totalIn}
+              totalOut={psbtInfo.totalOut}
+              fee={(psbtInfo as any).fee}
+              assetInputs={(psbtInfo as any).assetInputs}
+              assetOutputs={(psbtInfo as any).assetOutputs}
+              multiCount={multiCount}
+            />
+
+            <DetailsAccordion title="Advanced details">
+              <PsbtSummary info={psbtInfo as any} multiCount={multiCount} />
+            </DetailsAccordion>
+          </>
         )}
 
         {(method === 'signPsbt' || method === 'signAndPushPsbt') && signPreview && (
@@ -502,14 +943,85 @@ export default function Approve() {
           onClick={handleApprove}
           disabled={
             ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage') && !mnemonic) ||
-            (method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0)
+            (method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0) ||
+            ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo?.hasAssetRisk && !(psbtInfo as any).isInscriptionPattern)
           }
-          title={method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0 ? 'Blocked: PSBT has no outputs (would burn all inputs as fee)' : undefined}
+          title={
+            (method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0) 
+              ? 'Blocked: PSBT has no outputs (would burn all inputs as fee)' 
+              : ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo?.hasAssetRisk && !(psbtInfo as any).isInscriptionPattern)
+                ? 'BLOCKED: Assets would be spent as fees! This transaction has asset-bearing inputs but no matching outputs to preserve them.'
+                : ((psbtInfo as any)?.isInscriptionPattern)
+                  ? 'WARNING: Inscription operation detected. Review carefully before approving.'
+                  : undefined
+          }
+          style={
+            (psbtInfo as any)?.isInscriptionPattern 
+              ? { backgroundColor: '#f59e0b', borderColor: '#d97706' } 
+              : undefined
+          }
         >
-          Approve
+          Approve {(psbtInfo as any)?.isInscriptionPattern && '(Inscription Op)'}
         </button>
         <button className="btn-secondary" onClick={handleReject}>Reject</button>
       </div>
+
+  {/* Vault passcode modal for PSBT approvals touching vaulted assets */}
+      <VaultAuthModal
+        isOpen={vaultAuthOpen}
+        onCancel={() => { setVaultAuthOpen(false); setPendingApproval(null); }}
+        onVerified={async () => {
+          try {
+            setVaultAuthOpen(false);
+            setVaultAuthSatisfied(true);
+            const p = pendingApproval;
+            setPendingApproval(null);
+            if (!p) return;
+            // Re-run approval with same request context after auth
+            await handleApprove();
+            setVaultAuthSatisfied(false);
+          } catch (e) {
+            // surface any error via existing error state
+          }
+        }}
+      />
+    </div>
+  );
+}
+
+function RawParamsToggle({ params }: { params: any }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <div>Request:</div>
+      <div className="card" style={{ display: 'grid', gap: 8 }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="subtitle" style={{ margin: 0 }}>Raw parameters</div>
+          <button className="btn-secondary" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Show'}</button>
+        </div>
+        {open && (
+          <div className="card" style={{ maxHeight: 220, overflowY: 'auto', overflowX: 'hidden' }}>
+            <pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: 0, overflowWrap: 'anywhere' }}>{JSON.stringify(params, null, 2)}</pre>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function DetailsAccordion({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-8">
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="subtitle" style={{ margin: 0 }}>{title}</div>
+        <button className="btn-secondary" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Show'}</button>
+      </div>
+      {open && (
+        <div className="mt-8">
+          {children}
+        </div>
+      )}
     </div>
   );
 }

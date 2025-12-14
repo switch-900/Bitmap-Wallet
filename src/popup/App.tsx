@@ -12,6 +12,7 @@ import Approve from './Approve';
 import BottomNav from './BottomNav';
 import SendBtcModal from './SendBtcModal';
 import SendAssetModal from './SendAssetModal';
+import VaultAuthModal from './VaultAuthModal';
 import { primeAssetCacheForUtxos } from '../utils/assetDb';
 import { resolveOutpointInscriptionIds, fetchInscriptionContent } from '../utils/inscriptions';
 import { fetchUtxos } from '../utils/api';
@@ -30,9 +31,12 @@ export default function App() {
   const [showSendBtc, setShowSendBtc] = useState<boolean>(false);
   const [showSendAsset, setShowSendAsset] = useState<boolean>(false);
   const [assetSelectionMode, setAssetSelectionMode] = useState<boolean>(false);
+  const [selectionPurpose, setSelectionPurpose] = useState<'send' | 'vault' | null>(null);
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<string[]>([]);
   type AssetType = 'inscription' | 'rare-sat' | 'bitmap' | 'rune' | 'alkane' | 'unknown';
   const [selectedAssetMeta, setSelectedAssetMeta] = useState<Record<string, { assetType: AssetType; to?: string }>>({});
+  const [showVaultConfirm, setShowVaultConfirm] = useState<boolean>(false);
+  const [vaultError, setVaultError] = useState<string | null>(null);
 
   // Approval route handling (must not shortcut hooks; only conditional rendering)
   const params = new URLSearchParams(window.location.search);
@@ -72,6 +76,52 @@ export default function App() {
         chrome.storage.session.set({ unlocked: !!mnemonic });
       }
     } catch {}
+  }, [mnemonic]);
+
+  // Auto-lock on inactivity (default 5 minutes; configurable via settings.autoLockMinutes)
+  useEffect(() => {
+    let timer: any = null;
+    let disposed = false;
+
+    const doLock = () => {
+      setMnemonic('');
+      setPassphrase(undefined);
+      setAddress('');
+      setUtxoData([]);
+      try {
+        // @ts-ignore
+        if (typeof chrome !== 'undefined' && chrome?.storage?.session) {
+          chrome.storage.session.set({ unlocked: false });
+        }
+      } catch {}
+    };
+
+    const schedule = async () => {
+      try {
+        const settings = (await storage.get<any>('settings')) || {};
+        const minutes = typeof settings.autoLockMinutes === 'number' ? settings.autoLockMinutes : 5;
+        if (!mnemonic || minutes <= 0) return; // disabled or not unlocked
+        if (timer) { clearTimeout(timer); timer = null; }
+        timer = setTimeout(() => { doLock(); }, minutes * 60_000);
+      } catch {}
+    };
+
+    const reset = () => {
+      if (!mnemonic) return;
+      if (timer) { clearTimeout(timer); timer = null; }
+      schedule();
+    };
+
+    // Events considered as activity
+    const events: (keyof DocumentEventMap)[] = ['mousemove', 'keydown', 'click', 'visibilitychange'];
+    events.forEach((evt) => document.addEventListener(evt, reset));
+    schedule();
+
+    return () => {
+      disposed = true;
+      if (timer) clearTimeout(timer);
+      events.forEach((evt) => document.removeEventListener(evt, reset));
+    };
   }, [mnemonic]);
 
   // Pre-unlock warm-up: prime caches off-screen so previews are instant after unlocking
@@ -272,6 +322,7 @@ export default function App() {
             <SettingsMenu
               onLock={() => {
                 setMnemonic('');
+                setPassphrase(undefined);
                 setAddress('');
                 setUtxoData([]);
                 try { // @ts-ignore
@@ -281,6 +332,7 @@ export default function App() {
               onReset={async () => {
                 await storage.remove('vault');
                 setMnemonic('');
+                setPassphrase(undefined);
                 setAddress('');
                 setUtxoData([]);
                 setHasVault(false);
@@ -316,6 +368,7 @@ export default function App() {
             onProfileChange={(p: WalletProfile) => setCurrentProfile(p)}
             onLock={async () => {
               setMnemonic('');
+              setPassphrase(undefined);
               setAddress('');
               setUtxoData([]);
             }}
@@ -351,14 +404,31 @@ export default function App() {
       {/* Bottom navigation for primary actions */}
       <BottomNav
         onSendBtc={() => setShowSendBtc(true)}
-        onSendAsset={() => { setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
+        onSendAsset={() => { setSelectionPurpose('send'); setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
+        onAddToVault={() => { setSelectionPurpose('vault'); setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
         selectionMode={assetSelectionMode}
         selectionCount={selectedAssetKeys.length}
-        onCancelSelection={() => { setAssetSelectionMode(false); setSelectedAssetKeys([]); }}
+        onCancelSelection={() => { setAssetSelectionMode(false); setSelectedAssetKeys([]); setSelectionPurpose(null); }}
         onContinueSelection={() => {
           if (!selectedAssetKeys.length) return;
           setShowSendAsset(true);
           setAssetSelectionMode(false);
+          setSelectionPurpose(null);
+        }}
+        selectionPurpose={selectionPurpose}
+        onConfirmVaultSelection={async () => {
+          try {
+            setVaultError(null);
+            if (!selectedAssetKeys.length) return;
+            const { hasPasscode, setAssetVaulted } = await import('../utils/vault');
+            if (!(await hasPasscode())) {
+              alert('Set a vault passcode in Settings first.');
+              return;
+            }
+            setShowVaultConfirm(true);
+          } catch (e: any) {
+            setVaultError(e?.message || 'Failed to prepare vault confirmation');
+          }
         }}
       />
       {/* Modals */}
@@ -382,6 +452,27 @@ export default function App() {
           accountIndex={currentProfile?.accountIndex ?? 0}
           initialSelectedOutpoints={selectedAssetKeys}
           initialSelectedAssets={selectedAssetKeys.map(k => ({ outpoint: k, assetType: (selectedAssetMeta[k]?.assetType || 'inscription') as AssetType, to: selectedAssetMeta[k]?.to }))}
+        />
+      )}
+      {showVaultConfirm && (
+        <VaultAuthModal
+          isOpen={showVaultConfirm}
+          title="Confirm Add to Vault"
+          onCancel={() => setShowVaultConfirm(false)}
+          onVerified={async () => {
+            try {
+              const { setAssetVaulted } = await import('../utils/vault');
+              for (const k of selectedAssetKeys) {
+                try { await setAssetVaulted(k, true); } catch {}
+              }
+              setShowVaultConfirm(false);
+              setAssetSelectionMode(false);
+              setSelectionPurpose(null);
+              setSelectedAssetKeys([]);
+            } catch (e) {
+              // best-effort; stay open on catastrophic error
+            }
+          }}
         />
       )}
       {/* Inscribe modal removed */}

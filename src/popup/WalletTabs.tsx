@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import OrdinalsTab from './OrdinalsTab';
 import RunesTab from './RunesTab';
-import RareSatsTab from './RareSatsTab';
+import RareSatsTab from './RareSats/RareSatsTab';
 import AlkanesTab from './AlkanesTab';
 import OtherOpsTab from './OtherOpsTab';
 import SpendableTab from './SpendableTab';
+import VaultTab from './VaultTab';
 
 const TABS = [
   { label: 'Ordinals', component: OrdinalsTab },
@@ -13,6 +14,7 @@ const TABS = [
   { label: 'Alkanes', component: AlkanesTab },
   { label: 'Other Ops', component: OtherOpsTab },
   { label: 'Spendable UTXOs', component: SpendableTab },
+  { label: 'Vault', component: VaultTab },
 ];
 
 export default function WalletTabs({
@@ -83,6 +85,7 @@ export default function WalletTabs({
         )}
         {ActiveComponent === OtherOpsTab && <OtherOpsTab utxoData={utxoData} />}
         {ActiveComponent === SpendableTab && <SpendableTab utxoData={utxoData} />}
+        {ActiveComponent === VaultTab && <VaultTab utxoData={utxoData} />}
       </div>
     </div>
   );

@@ -24,19 +24,39 @@ function nextId() { return _id++; }
 class BitmapWalletProvider {
   private emitter = new Emitter();
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: any) => void }>();
+  private isContextValid = true;
+  private invalidationListenerAdded = false;
 
   constructor() {
+    // Listen for extension context invalidation
+    this.setupContextMonitoring();
+    
     window.addEventListener('message', (event: MessageEvent) => {
       if (event.source !== window) return;
       const data = event.data;
       if (!data || data.target !== 'bitmapwallet') return;
+      
       if (data.type === PAGE_RES) {
         const { id, result, error } = data;
         const pending = this.pending.get(id);
         if (!pending) return;
         this.pending.delete(id);
-        if (error) pending.reject(new Error(error.message || String(error)));
-        else pending.resolve(result);
+        
+        if (error) {
+          const errorMsg = error.message || String(error);
+          const err = new Error(errorMsg);
+          // Preserve error name if present
+          if (error.name) err.name = error.name;
+          // Add helpful context for common errors
+          if (errorMsg.includes('context invalidated')) {
+            this.isContextValid = false;
+            (err as any).code = 'CONTEXT_INVALIDATED';
+            (err as any).userMessage = 'Extension was reloaded. Please refresh this page.';
+          }
+          pending.reject(err);
+        } else {
+          pending.resolve(result);
+        }
       } else if (data.type === PAGE_EVT) {
         const { event: evt, data: payload } = data;
         this.emitter.emit(evt, payload);
@@ -45,21 +65,127 @@ class BitmapWalletProvider {
 
     // announce availability
     (window as any).dispatchEvent(new Event('bitmapwallet#initialized'));
-    try { console.log('BitmapWallet inpage: initialized provider'); } catch {}
+    try { console.log('🔌 BitmapWallet inpage: initialized provider'); } catch {}
+  }
+
+  private setupContextMonitoring() {
+    // Detect when extension context becomes invalid
+    if (!this.invalidationListenerAdded) {
+      window.addEventListener('message', (event: MessageEvent) => {
+        if (event.source !== window) return;
+        const data = event.data;
+        if (data && data.target === 'bitmapwallet' && data.type === PAGE_RES && data.error) {
+          const errorMsg = data.error.message || '';
+          if (errorMsg.includes('context invalidated') || errorMsg.includes('Extension error')) {
+            this.isContextValid = false;
+            // Fail all pending requests
+            this.pending.forEach((pending, id) => {
+              pending.reject(new Error('Extension context lost. Please reload the page.'));
+            });
+            this.pending.clear();
+            // Emit disconnection event
+            this.emitter.emit('disconnect', { reason: 'context_invalidated' });
+            // Show user-friendly notification
+            this.showReloadNotification();
+          }
+        }
+      });
+      this.invalidationListenerAdded = true;
+    }
+  }
+
+  private showReloadNotification() {
+    try {
+      // Only show once
+      if ((window as any).__bitmapWalletReloadNotificationShown) return;
+      (window as any).__bitmapWalletReloadNotificationShown = true;
+
+      console.warn(
+        '%c⚠️ BitmapWallet Extension Reloaded',
+        'background: #ff7a18; color: white; padding: 8px 12px; border-radius: 4px; font-size: 14px; font-weight: bold;',
+        '\n\nThe BitmapWallet extension was reloaded or updated.\nPlease refresh this page to restore wallet functionality.\n'
+      );
+
+      // Create toast notification if possible
+      if (typeof document !== 'undefined' && document.body) {
+        const toast = document.createElement('div');
+        toast.style.cssText = `
+          position: fixed;
+          top: 20px;
+          right: 20px;
+          background: linear-gradient(135deg, #ff7a18 0%, #ff9a3c 100%);
+          color: white;
+          padding: 16px 20px;
+          border-radius: 12px;
+          box-shadow: 0 8px 24px rgba(255, 122, 24, 0.4);
+          z-index: 999999;
+          font-family: system-ui, -apple-system, sans-serif;
+          font-size: 14px;
+          font-weight: 600;
+          max-width: 320px;
+          animation: slideIn 0.3s ease-out;
+        `;
+        toast.innerHTML = `
+          <div style="display: flex; align-items: center; gap: 12px;">
+            <div style="font-size: 24px;">🔌</div>
+            <div>
+              <div style="font-weight: 700; margin-bottom: 4px;">BitmapWallet Updated</div>
+              <div style="font-size: 12px; opacity: 0.95;">Please refresh this page to continue</div>
+            </div>
+          </div>
+        `;
+        
+        // Add animation
+        const style = document.createElement('style');
+        style.textContent = `
+          @keyframes slideIn {
+            from { transform: translateX(400px); opacity: 0; }
+            to { transform: translateX(0); opacity: 1; }
+          }
+        `;
+        document.head.appendChild(style);
+        document.body.appendChild(toast);
+
+        // Auto-remove after 10 seconds
+        setTimeout(() => {
+          toast.style.transition = 'all 0.3s ease-out';
+          toast.style.opacity = '0';
+          toast.style.transform = 'translateX(400px)';
+          setTimeout(() => toast.remove(), 300);
+        }, 10000);
+      }
+    } catch (e) {
+      // Silent fail for notification
+    }
   }
 
   // EIP-1193 like request interface
   request<T = any>(args: { method: string; params?: any }): Promise<T> {
+    // Check if context is still valid
+    if (!this.isContextValid) {
+      return Promise.reject(new Error('Extension context is invalid. Please reload the page.'));
+    }
+    
     const id = nextId();
     const message = { target: 'bitmapwallet', type: PAGE_REQ, id, method: args.method, params: args.params };
-    window.postMessage(message, '*');
+    
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      // Optional timeout
+      
+      // Post message to content script
+      try {
+        window.postMessage(message, '*');
+      } catch (e: any) {
+        this.pending.delete(id);
+        reject(new Error(`Failed to send request: ${e.message}`));
+        return;
+      }
+      
+      // Timeout with better error message
       setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
-          reject(new Error('Request timed out'));
+          reject(new Error(`Request timed out after 60s (method: ${args.method}). Extension may be unavailable.`));
         }
       }, 60_000);
     });
@@ -73,15 +199,27 @@ class BitmapWalletProvider {
   getBalance(): Promise<number> { return this.request({ method: 'getBalance' }); }
   getNetwork(): Promise<{ chain: string; network: string }> { return this.request({ method: 'getNetwork' }); }
   signMessage(message: string): Promise<string> { return this.request({ method: 'signMessage', params: { message } }); }
-  signPsbt(psbtBase64: string): Promise<string> { return this.request({ method: 'signPsbt', params: { psbt: psbtBase64 } }); }
-  // One-shot: sign, finalize, and broadcast in a single approval
-  signAndPushPsbt(psbtBase64OrHex: string): Promise<{ txid: string; hex: string }> { return this.request({ method: 'signAndPushPsbt', params: { psbt: psbtBase64OrHex } }); }
+  // Sign a PSBT (accepts both hex and base64, returns same format as input)
+  signPsbt(psbtHexOrBase64: string): Promise<string> { return this.request({ method: 'signPsbt', params: { psbt: psbtHexOrBase64 } }); }
+  // One-shot: sign, finalize, and broadcast in a single approval (accepts both hex and base64)
+  signAndPushPsbt(psbtHexOrBase64: string): Promise<{ txid: string; hex: string }> { return this.request({ method: 'signAndPushPsbt', params: { psbt: psbtHexOrBase64 } }); }
   // OKX-compatible: sign multiple PSBT hex strings, returns array of signed PSBT hex strings
   signPsbts(psbtHexs: string[], options?: any): Promise<string[]> { return this.request({ method: 'signPsbts', params: { psbtHexs, options } }); }
-  pushPsbt(psbtBase64: string): Promise<{ txid: string; hex: string }> { return this.request({ method: 'pushPsbt', params: { psbt: psbtBase64 } }); }
+  // Broadcast a signed PSBT (accepts both hex and base64)
+  pushPsbt(psbtHexOrBase64: string): Promise<{ txid: string; hex: string }> { return this.request({ method: 'pushPsbt', params: { psbt: psbtHexOrBase64 } }); }
   // OKX-compatible helper: accepts PSBT hex and forwards to the same RPC (background accepts hex or base64)
   pushPsbtHex(psbtHex: string): Promise<{ txid: string; hex: string }> { return this.request({ method: 'pushPsbt', params: { psbt: psbtHex } }); }
-  connect(scope: string[] = ['accounts']): Promise<boolean> { return this.request({ method: 'connect', params: { scope } }); }
+  async connect(scope: string[] = ['accounts']): Promise<boolean> { 
+    try {
+      return await this.request({ method: 'connect', params: { scope } });
+    } catch (e: any) {
+      // Provide user-friendly error for context invalidation
+      if (e.code === 'CONTEXT_INVALIDATED' || e.message?.includes('context invalidated')) {
+        throw new Error('Extension was reloaded. Please refresh this page and try again.');
+      }
+      throw e;
+    }
+  }
   pushTx(hex: string): Promise<{ txid: string }> { return this.request({ method: 'pushTx', params: { hex } }); }
   switchNetwork(network: 'mainnet'|'testnet'): Promise<boolean> { return this.request({ method: 'switchNetwork', params: { network } }); }
   // Disconnect current site (revokes approval for this origin)
@@ -129,9 +267,22 @@ class BitmapWalletProvider {
     return this.request({ method: 'summarizePsbt', params: { psbt } });
   }
 
-  // Events: 'accountsChanged', 'networkChanged'
-  on(event: 'accountsChanged' | 'networkChanged', listener: (...args: any[]) => void) { this.emitter.on(event, listener); }
+  // Fee rate helper
+  // Without target, returns the full recommended set: { fastestFee, halfHourFee, hourFee, economyFee, minimumFee }
+  // With target ('fastest' | 'fast' | 'halfHour' | 'medium' | 'hour' | 'slow' | 'economy' | 'minimum' | 'min') returns a number (sat/vB)
+  getFeeRate(target?: 'fastest' | 'fast' | 'halfHour' | 'medium' | 'hour' | 'slow' | 'economy' | 'minimum' | 'min'): Promise<any> {
+    const params = target ? { target } : undefined;
+    return this.request({ method: 'getFeeRate', params });
+  }
+
+  // Events: 'accountsChanged', 'networkChanged', 'disconnect'
+  on(event: 'accountsChanged' | 'networkChanged' | 'disconnect', listener: (...args: any[]) => void) { this.emitter.on(event, listener); }
   removeListener(event: string, listener: (...args: any[]) => void) { this.emitter.off(event, listener); }
+  
+  // Check if provider is available
+  isConnected(): boolean {
+    return this.isContextValid;
+  }
 }
 
 (function expose() {

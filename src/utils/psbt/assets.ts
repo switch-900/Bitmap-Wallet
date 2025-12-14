@@ -8,9 +8,10 @@
  */
 
 import * as bitcoin from 'bitcoinjs-lib';
-import { fetchUtxosByNetwork, fetchOrdinals } from '../api';
+import { fetchUtxosByNetwork } from '../api';
 import { buildPsbt } from './core';
 import { AssetToSend, NetworkName, SpendInput, SpendOutput, detectNetworkFromAddress } from './types';
+import { checkUtxoForAssets } from '../utxoFilter';
 
 // Build PSBT to send assets with strict protection rules
 export async function buildAssetSendPsbt(
@@ -30,7 +31,7 @@ export async function buildAssetSendPsbt(
   // Create a set of asset outpoints to exclude from fee payment
   const assetOutpoints = new Set(assets.map(a => `${a.txid}:${a.vout}`));
   
-  // Find spendable UTXOs (no inscriptions/assets) for paying fees
+  // Find spendable UTXOs (no inscriptions/runes/alkanes/rare sats) for paying fees
   const spendables: Array<{ txid: string; vout: number; value: number }> = [];
   const LIMIT = 30;
   for (const u of allUtxos.slice(0, LIMIT)) {
@@ -39,17 +40,23 @@ export async function buildAssetSendPsbt(
     // Skip if this is one of the assets we're sending
     if (assetOutpoints.has(outpoint)) continue;
     
-    let hasInscription = false;
+    let hasAssets = false;
     try {
       if (netName === 'mainnet') {
-        const ord = await fetchOrdinals(outpoint);
-        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
-          hasInscription = true;
+        // Use comprehensive asset detection (inscriptions, runes, alkanes, rare sats)
+        const analysis = await checkUtxoForAssets(u.txid, u.vout, u.value);
+        if (analysis && (
+          analysis.hasInscriptions ||
+          analysis.hasRunes ||
+          analysis.hasAlkanes ||
+          analysis.hasRareSats
+        )) {
+          hasAssets = true;
         }
       }
     } catch {}
     
-    if (!hasInscription) {
+    if (!hasAssets) {
       spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
     }
   }

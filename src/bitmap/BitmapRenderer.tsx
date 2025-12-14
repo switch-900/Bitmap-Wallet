@@ -6,9 +6,15 @@ const blockCache = new Map<number, any>();
 const patternCache = new Map<number, { slots: any[]; width: number; height: number; txCount: number; amounts?: number[] }>();
 
 async function fetchBlock(blockNumber: number) {
-  const res = await fetch(`https://blockchain.info/rawblock/${blockNumber}?cors=true`);
-  if (!res.ok) throw new Error(`Failed to fetch block ${blockNumber}`);
-  return res.json();
+  // Use btcapi if available (when extension is active), fallback to blockchain.info
+  if (typeof (window as any).btcapi !== 'undefined') {
+    return await (window as any).btcapi.getBlockWithTxs(blockNumber);
+  } else {
+    // Fallback to direct fetch (for dev mode or when extension isn't loaded)
+    const res = await fetch(`https://blockchain.info/rawblock/${blockNumber}?cors=true`);
+    if (!res.ok) throw new Error(`Failed to fetch block ${blockNumber}`);
+    return res.json();
+  }
 }
 
 export interface BitmapRendererProps {

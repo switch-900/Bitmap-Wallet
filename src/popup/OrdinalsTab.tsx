@@ -1,8 +1,24 @@
 import React, { useEffect, useMemo, useState, Suspense } from 'react';
 import { buildInscriptionId, fetchInscriptionContent, parseBitmapOrParcelContent } from '../utils/inscriptions';
+import { groupInscriptionsBySatRanges, formatInscriptionGroup, type GroupedInscriptions } from '../utils/inscriptionGrouping';
 import { searchInscriptions } from '../utils/assetDb';
+import VaultPadlock from './components/VaultPadlock';
+import InscriptionModal from './components/InscriptionModal';
 // Lazy-load the bitmap renderer to keep initial popup bundle small
 const BitmapRenderer = React.lazy(() => import('../bitmap/BitmapRenderer'));
+
+function ImgWithFallback({ primary, fallback, alt, style, title }: { primary: string; fallback?: string; alt: string; style?: React.CSSProperties; title?: string }) {
+  const [src, setSrc] = React.useState(primary);
+  return (
+    <img
+      src={src}
+      alt={alt}
+      title={title}
+      onError={() => { if (fallback && src !== fallback) setSrc(fallback); }}
+      style={style}
+    />
+  );
+}
 
 type Utxo = { txid: string; vout: number; inscriptions?: any[] };
 
@@ -15,13 +31,43 @@ type Props = {
 };
 
 export default function OrdinalsTab({ utxoData, selectionMode = false, selectedKeys = [], onToggleSelect, onSetDestination }: Props) {
-  const utxosWithInscriptions = useMemo(() => (utxoData || []).filter(u => u.inscriptions && u.inscriptions.length), [utxoData]);
+  const utxosWithInscriptions = useMemo(() => (utxoData || []).filter(u => (u as any).inscriptions && (u as any).inscriptions.length), [utxoData]);
+  // Deterministic ordering: newest UTXOs first (unconfirmed first, then by block_time desc, then block_height desc, then txid/vout)
+  const orderedUtxos = useMemo(() => {
+    const list = [...utxosWithInscriptions];
+    list.sort((a: any, b: any) => {
+      const as = a?.status || {};
+      const bs = b?.status || {};
+      // Unconfirmed first
+      const aUnc = !as.confirmed;
+      const bUnc = !bs.confirmed;
+      if (aUnc !== bUnc) return aUnc ? -1 : 1;
+      // By block_time desc if available
+      if (as.block_time && bs.block_time && as.block_time !== bs.block_time) return bs.block_time - as.block_time;
+      // By block_height desc if available
+      if (as.block_height && bs.block_height && as.block_height !== bs.block_height) return bs.block_height - as.block_height;
+      // Stable tiebreaker by txid then vout
+      if (a.txid !== b.txid) return a.txid < b.txid ? -1 : 1;
+      return (b.vout || 0) - (a.vout || 0);
+    });
+    return list;
+  }, [utxosWithInscriptions]);
   const selectedSet = useMemo(() => new Set(selectedKeys || []), [selectedKeys]);
 
   const [contentMap, setContentMap] = useState<Record<string, { kind: 'image' | 'text'; url?: string; text?: string; contentType?: string }>>({});
-  // Track which inscription card is expanded (2x2). Click again to collapse.
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'all'|'image'|'text'|'html'|'video'|'audio'|'model'|'bitmap'|'parcel'|'other'>('all');
+  const [rareSatMap, setRareSatMap] = useState<Record<string, string[]>>({});
+  const [inscriptionGroups, setInscriptionGroups] = useState<Record<string, GroupedInscriptions>>({});
+  // Track which inscription is shown in modal
+  const [modalInscription, setModalInscription] = useState<{ id: string; outpoint: string; vout: number } | null>(null);
+  const [filter, setFilter] = useState<'all'|'image'|'text'|'html'|'video'|'audio'|'model'|'bitmap'|'parcel'|'other'>(() => {
+    try {
+      const saved = localStorage.getItem('ordinals.filter');
+      if (saved === null) return 'all';
+      const allowed = ['all','image','text','html','video','audio','model','bitmap','parcel','other'];
+      return (allowed.includes(saved) ? (saved as any) : 'all');
+    } catch { return 'all'; }
+  });
+  // Do not persist search across reloads; always start empty for clarity
   const [query, setQuery] = useState<string>('');
   const [matchSet, setMatchSet] = useState<Set<string> | null>(null);
 
@@ -29,18 +75,38 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
     let alive = true;
     async function load() {
       const ids: string[] = [];
+      const groupingData: Record<string, GroupedInscriptions> = {};
+      
+      // First pass: collect inscription IDs and group them by UTXO
       for (const u of utxosWithInscriptions) {
+        const outpoint = `${u.txid}:${u.vout}`;
         // Prefer IDs supplied on the UTXO object; fall back to txid+i<vout>
         if (Array.isArray(u.inscriptions) && u.inscriptions.length) {
           const direct = u.inscriptions
             .map((ins: any) => typeof ins === 'string' ? ins : (ins?.id || ins?.inscription_id))
             .filter(Boolean);
-          if (direct.length) ids.push(...(direct as string[]));
-          else ids.push(buildInscriptionId(u.txid, u.vout, 0));
+          if (direct.length) {
+            ids.push(...(direct as string[]));
+            
+            // Group inscriptions by sat ranges if we have them
+            if ((u as any).sat_ranges && Array.isArray((u as any).sat_ranges)) {
+              try {
+                const grouped = await groupInscriptionsBySatRanges(direct, (u as any).sat_ranges);
+                groupingData[outpoint] = grouped;
+              } catch (err) {
+                console.error(`Failed to group inscriptions for ${outpoint}:`, err);
+              }
+            }
+          } else {
+            ids.push(buildInscriptionId(u.txid, u.vout, 0));
+          }
         }
       }
+      
       const unique = Array.from(new Set(ids));
       const results: Record<string, { kind: 'image' | 'text'; url?: string; text?: string; contentType?: string }> = {};
+      const rareSats: Record<string, string[]> = {};
+      
       for (const id of unique) {
         try {
           const data = await fetchInscriptionContent(id);
@@ -49,11 +115,20 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
           results[id] = { kind: 'text', text: 'Failed to load' };
         }
       }
-      if (alive) setContentMap(results);
+      if (alive) {
+        setContentMap(results);
+        setRareSatMap(rareSats);
+        setInscriptionGroups(groupingData);
+      }
     }
     load();
     return () => { alive = false; };
   }, [utxosWithInscriptions]);
+
+  // Persist filter
+  useEffect(() => {
+    try { localStorage.setItem('ordinals.filter', filter); } catch {}
+  }, [filter]);
 
   // Search over IndexedDB inscription metadata; restrict to results matching the current query and filter
   useEffect(() => {
@@ -77,7 +152,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
     <div>
       <h3>Ordinals (Inscriptions)</h3>
       {/* Controls */}
-      <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+      <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap', alignItems: 'center' }}>
         <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
           <option value="all">All types</option>
           <option value="image">Images</option>
@@ -90,26 +165,61 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
           <option value="parcel">Parcel</option>
           <option value="other">Other</option>
         </select>
-        <input
-          type="text"
-          placeholder="Search inscriptions (id or text)"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          style={{ flex: 1, minWidth: 160 }}
-        />
+        <div style={{ position: 'relative', flex: 1, minWidth: 160 }}>
+          <input
+            type="text"
+            placeholder="Search inscriptions (id or text)"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ width: '100%', paddingRight: 28 }}
+          />
+          {query && (
+            <button
+              type="button"
+              aria-label="Clear search"
+              title="Clear search"
+              onClick={() => { setQuery(''); }}
+              style={{ position: 'absolute', right: 6, top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'transparent', color: 'var(--muted)', cursor: 'pointer', padding: 2 }}
+            >
+              ×
+            </button>
+          )}
+        </div>
+        <button
+          className="btn-secondary"
+          title="Reset filters"
+          onClick={() => {
+            setFilter('all');
+            setQuery('');
+            try { localStorage.setItem('ordinals.filter', 'all'); } catch {}
+          }}
+        >
+          Reset
+        </button>
       </div>
 
       {utxosWithInscriptions.length === 0 ? (
-        <div>No inscriptions found.</div>
+        <div style={{ 
+          textAlign: 'center', 
+          padding: '40px 20px',
+          opacity: 0.7,
+        }}>
+          <div style={{ fontSize: 48, marginBottom: 12 }}>📜</div>
+          <div style={{ fontSize: 16, marginBottom: 8 }}>No inscriptions found</div>
+          <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+            Inscriptions will appear here when you receive them
+          </div>
+        </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, alignItems: 'stretch', width: '100%' }}>
-          {utxosWithInscriptions.map((u) => {
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, alignItems: 'start', width: '100%' }}>
+          {orderedUtxos.map((u: any) => {
             // Resolve ids as above for rendering
             const ids: string[] = [];
             if (Array.isArray(u.inscriptions) && u.inscriptions.length) {
               const direct = u.inscriptions
                 .map((ins: any) => typeof ins === 'string' ? ins : ins?.id)
-                .filter(Boolean);
+                .filter(Boolean)
+                .sort(); // ensure stable per-UTXO ordering
               ids.push(...(direct as string[]));
             }
             if (ids.length === 0) {
@@ -121,7 +231,55 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
             }
             const outpoint = `${u.txid}:${u.vout}`;
             const isSelected = selectedSet.has(outpoint);
-            return ids
+            const grouping = inscriptionGroups[outpoint];
+            
+            // Add grouping header if UTXO has multiple inscriptions
+            const groupHeader = grouping && grouping.totalInscriptions > 1 ? (
+              <div style={{
+                gridColumn: 'span 2',
+                padding: 12,
+                background: grouping.hasAnyReinscriptions 
+                  ? 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(251, 207, 232, 0.08))' 
+                  : 'linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(147, 197, 253, 0.08))',
+                border: `1px solid ${grouping.hasAnyReinscriptions ? 'rgba(236, 72, 153, 0.3)' : 'rgba(59, 130, 246, 0.3)'}`,
+                borderRadius: 10,
+                fontSize: 12,
+                fontWeight: 600,
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <span className="mono" style={{ fontSize: 11, opacity: 0.9, fontWeight: 500 }}>
+                    {u.txid.slice(0, 12)}\u2026:{u.vout}
+                  </span>
+                  {grouping.hasAnyReinscriptions && (
+                    <span style={{ 
+                      background: 'linear-gradient(135deg, #ec4899, #f472b6)', 
+                      color: 'white', 
+                      padding: '3px 8px', 
+                      borderRadius: 6, 
+                      fontSize: 10,
+                      fontWeight: 700,
+                      boxShadow: '0 2px 6px rgba(236, 72, 153, 0.3)',
+                    }}>
+                      🔄 Re-inscriptions
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11, opacity: 0.8, marginBottom: 4 }}>
+                  {grouping.totalInscriptions} inscription{grouping.totalInscriptions > 1 ? 's' : ''} across {grouping.groupCount} sat range{grouping.groupCount > 1 ? 's' : ''}
+                </div>
+                {grouping.groups.map((group, idx) => (
+                  <div key={idx} style={{ fontSize: 10, opacity: 0.7, marginTop: 3, paddingLeft: 12, borderLeft: '2px solid rgba(255, 255, 255, 0.1)' }}>
+                    • {formatInscriptionGroup(group)}
+                  </div>
+                ))}
+              </div>
+            ) : null;
+            
+            return (
+              <React.Fragment key={outpoint}>
+                {groupHeader}
+                {ids
               .filter((id) => {
                 // Apply search results if any query
                 if (query.trim() && matchSet && !matchSet.has(id)) {
@@ -158,6 +316,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
               })
               .map((id) => {
               const data = contentMap[id];
+              const rareSats = rareSatMap[id] || [];
               let imgUrl: string | undefined;
               let text: string | undefined;
               let metaBadge: string | undefined;
@@ -168,22 +327,24 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                 // Prefer rich parse that detects parcels; fallback helper remains for back-compat
                 const parsed = parseBitmapOrParcelContent(data.text);
                 if (parsed.kind === 'bitmap') {
-                  metaBadge = `Bitmap #${parsed.bitmapNumber}`;
+                  metaBadge = `${parsed.bitmapNumber}.Bitmap`;
                 } else if (parsed.kind === 'parcel') {
                   // Requested format: "Parcel X Bitmap Y" (no "Block #")
-                  metaBadge = `Parcel ${parsed.parcelNumber} Bitmap ${parsed.bitmapNumber}`;
+                  metaBadge = `${parsed.parcelNumber}.${parsed.bitmapNumber}.Bitmap`;
                 } else {
                   // Do not fetch external previews (CSP). Show text until local image is cached.
                   text = data.text.slice(0, 280);
                 }
               }
-              const isExpanded = expandedId === id;
+              // padlock shown via reusable component
               return (
                 <div
                   key={id}
-                  className="card"
+                  className="card inscription-card"
                   role="button"
-                  onClick={() => setExpandedId(isExpanded ? null : id)}
+                  tabIndex={0}
+                  onClick={() => setModalInscription({ id, outpoint, vout: u.vout })}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setModalInscription({ id, outpoint, vout: u.vout }); } }}
                   style={{
                     width: '100%',
                     aspectRatio: '1 / 1',
@@ -191,13 +352,13 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                     display: 'flex',
                     flexDirection: 'column',
                     padding: 6,
-                    gridColumn: isExpanded ? 'span 2' as any : 'span 1',
-                    gridRow: isExpanded ? 'span 2' as any : 'span 1',
                     cursor: 'pointer',
                     position: 'relative',
                     outline: selectionMode && isSelected ? '2px solid var(--accent)' : undefined,
+                    transition: 'transform 0.15s ease, box-shadow 0.15s ease',
                   }}
                 >
+                  <VaultPadlock outpoint={outpoint} />
                   {selectionMode && (
                     <label
                       onClick={(e) => { e.stopPropagation(); onToggleSelect && onToggleSelect(outpoint); }}
@@ -207,35 +368,41 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                       <span style={{ fontSize: 12 }}>Select</span>
                     </label>
                   )}
-                  <div style={{ padding: 2, display: 'grid', rowGap: 2 }}>
-                    <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
-                      {metaBadge && <span className="badge" title={metaBadge} style={{ fontSize: 11, padding: '1px 6px' }}>{metaBadge}</span>}
-                      <span className="badge" style={{ fontSize: 11, padding: '1px 6px' }}>{u.vout}</span>
-                      {ct && <span className="badge" style={{ fontSize: 10, padding: '1px 6px', opacity: 0.8 }}>{ct}</span>}
+                  {/* Compact header - only essential badges to prevent overflow */}
+                  <div style={{ padding: 2, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'nowrap', overflow: 'hidden' }}>
+                      {metaBadge && <span className="badge" title={metaBadge} style={{ fontSize: 11, padding: '1px 6px', flexShrink: 0 }}>{metaBadge}</span>}
+                      <span className="badge" style={{ fontSize: 11, padding: '1px 6px', flexShrink: 0 }}>#{u.vout}</span>
+                      {rareSats.length > 0 && (
+                        <span className="badge" title="Click for details" style={{ fontSize: 10, padding: '1px 6px', background: '#9333ea', color: 'white', flexShrink: 0 }}>
+                          {pickRareIcon(rareSats[0])} +{rareSats.length}
+                        </span>
+                      )}
                     </div>
-                    <code className="mono" title={id} style={{ fontSize: 10, lineHeight: 1, opacity: 0.9 }}>{id.slice(0, 10)}…</code>
+                    <code className="mono" title={id} style={{ fontSize: 9, lineHeight: 1, opacity: 0.9, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{id.slice(0, 12)}…</code>
                   </div>
                   <div style={{ flex: 1, display: 'grid', placeItems: 'center', padding: 1 }}>
                     {(() => {
-                      // SVG should be rendered in an iframe to preserve vector scaling and any inline behavior
-                      if (ct === 'image/svg+xml') {
-                        const src = `https://ordinals.com/content/${id}`;
+                      // Show loading skeleton if data not loaded yet
+                      if (!data) {
                         return (
-                          <iframe
-                            src={src}
-                            sandbox="allow-scripts allow-same-origin"
-                            style={{ width: '100%', height: '100%', border: 'none', borderRadius: 8 }}
-                            title={id}
-                          />
+                          <div style={{ 
+                            width: '100%', 
+                            height: '100%', 
+                            background: 'linear-gradient(90deg, rgba(255,255,255,0.02) 25%, rgba(255,255,255,0.05) 50%, rgba(255,255,255,0.02) 75%)',
+                            backgroundSize: '200% 100%',
+                            animation: 'shimmer 1.5s infinite',
+                            borderRadius: 8,
+                          }} />
                         );
                       }
-                      // HTML: embed via iframe to ordinals.com when possible
+                      
+                      // HTML: load remote content directly so linked styles/scripts resolve
                       if (ct.startsWith('text/html')) {
                         const src = `https://ordinals.com/content/${id}`;
                         return (
                           <iframe
                             src={src}
-                            sandbox="allow-scripts allow-same-origin"
                             style={{ width: '100%', height: '100%', border: 'none', borderRadius: 8 }}
                             title={id}
                           />
@@ -260,24 +427,55 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                         if (parsed.kind === 'bitmap') {
                           return (
                             <Suspense fallback={<div style={{ color: '#aaa' }}>Rendering…</div>}> 
-                              <BitmapRenderer blockNumber={parsed.bitmapNumber} measureKey={isExpanded ? 'exp' : 'norm'} />
+                              <BitmapRenderer blockNumber={parsed.bitmapNumber} measureKey="card" />
                             </Suspense>
                           );
                         }
                         if (parsed.kind === 'parcel') {
                           return (
                             <Suspense fallback={<div style={{ color: '#aaa' }}>Rendering…</div>}>
-                              <BitmapRenderer blockNumber={parsed.bitmapNumber} highlightParcels={[parsed.parcelNumber]} measureKey={isExpanded ? 'exp' : 'norm'} />
+                              <BitmapRenderer blockNumber={parsed.bitmapNumber} highlightParcels={[parsed.parcelNumber]} measureKey="card" />
                             </Suspense>
                           );
                         }
                       }
-                      if (imgUrl) {
-                        return <img src={imgUrl} alt={id} style={{ width: '100%', height: '100%', objectFit: 'contain', borderRadius: 8 }} />;
+                      // Images: prefer original remote content; for SVG, render as document in an iframe to avoid CORP and preserve relative references
+                      if (ct.startsWith('image/')) {
+                        if (ct.includes('svg')) {
+                          const src = `https://ordinals.com/content/${id}`;
+                          return (
+                            <iframe
+                              src={src}
+                              style={{ width: '100%', height: '100%', border: 'none', borderRadius: 8 }}
+                              title={id}
+                            />
+                          );
+                        }
+                        const remoteSrc = `https://ordinals.com/content/${id}`;
+                        return (
+                          <ImgWithFallback
+                            primary={remoteSrc}
+                            fallback={imgUrl}
+                            alt={id}
+                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 8 }}
+                          />
+                        );
                       }
                       return <pre className="wrap-anywhere" style={{ whiteSpace: 'pre-wrap', fontSize: 12, maxHeight: '100%', overflow: 'auto' }}>{text || 'Loading…'}</pre>;
                     })()}
                   </div>
+                  {/* Click hint */}
+                  {!selectionMode && (
+                    <div style={{ 
+                      fontSize: 10, 
+                      opacity: 0.5, 
+                      textAlign: 'center', 
+                      padding: '2px 0',
+                      borderTop: '1px solid rgba(255, 255, 255, 0.05)'
+                    }}>
+                      Click for details
+                    </div>
+                  )}
                   {selectionMode && isSelected && (
                     <div className="mt-8" onClick={(e) => e.stopPropagation()}>
                       <div className="subtitle">Destination</div>
@@ -288,10 +486,50 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                   )}
                 </div>
               );
-            });
+            })
+          }
+              </React.Fragment>
+            );
           })}
         </div>
       )}
+
+      {/* Inscription detail modal */}
+      {modalInscription && (
+        <InscriptionModal
+          id={modalInscription.id}
+          data={contentMap[modalInscription.id]}
+          rareSats={rareSatMap[modalInscription.id] || []}
+          outpoint={modalInscription.outpoint}
+          vout={modalInscription.vout}
+          onClose={() => setModalInscription(null)}
+        />
+      )}
     </div>
   );
+}
+
+function pickRareIcon(cat: string): string {
+  // Map based on RareIcons.md cheat sheet
+  if (/Mythic/i.test(cat)) return '🔮';
+  if (/Legendary/i.test(cat)) return '👑';
+  if (/Epic/i.test(cat)) return '💎';
+  if (/Rare$/.test(cat)) return '💠';
+  if (/Uncommon/.test(cat)) return '⚪';
+  if (/Nakamoto/i.test(cat)) return '👤';
+  if (/Pizza/i.test(cat)) return '🍕';
+  if (/Silk Road/i.test(cat)) return '🌐';
+  if (/JPEG/i.test(cat)) return '📸';
+  if (/Hitman/i.test(cat)) return '🎯';
+  if (/Vintage/i.test(cat)) return '🏺';
+  if (/Jan 2009/i.test(cat)) return '📅';
+  if (/2009/.test(cat)) return '📆';
+  if (/Omega/i.test(cat)) return 'Ω';
+  if (/Alpha/i.test(cat)) return '🅰️';
+  if (/Palindromes.*Perfect/i.test(cat)) return '✨';
+  if (/Palindromes.*Uniform/i.test(cat)) return '🎭';
+  if (/Palindromes 2 Digit/i.test(cat)) return '🔢';
+  if (/Palindromes 3 Digit/i.test(cat)) return '🔢🔢';
+  if (/Rodarmor Names/i.test(cat)) return '🏷️';
+  return '💎';
 }

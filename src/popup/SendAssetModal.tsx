@@ -5,6 +5,8 @@ import { storage } from '../utils/storage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
 import { buildAssetSendPsbt, enrichInputsForSigning, detectInputTypeFromScript, deriveTaprootKeypairFromSeed, signMatchingInputs, pushPsbt, validateAssetsForSend } from '../utils/psbt';
 import { fetchRecommendedFeesByNetwork } from '../utils/api';
+import { actionRequires2FA, isAssetVaulted, verifyPasscode } from '../utils/vault';
+import { psbtRequires2FA } from '../utils/vault2fa';
 
 bitcoin.initEccLib(ecc as any);
 
@@ -52,6 +54,9 @@ export default function SendAssetModal({
   const [globalDest, setGlobalDest] = useState<string>('');
   const [feerate, setFeerate] = useState<number>(4);
   const [perAssetMode, setPerAssetMode] = useState<boolean>(false);
+  const [passcode, setPasscodeInput] = useState<string>('');
+  const [authNeeded, setAuthNeeded] = useState<boolean>(false);
+  const [authForKeys, setAuthForKeys] = useState<string[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -71,6 +76,19 @@ export default function SendAssetModal({
   useEffect(() => {
     if (!isOpen) return;
     let alive = true;
+    // Minimal dev logger (enable with localStorage.setItem('dev.logs','1'))
+    const devLog = (...args: any[]) => {
+      try {
+        const flag = (localStorage.getItem('dev.logs') || '').toLowerCase();
+        if (flag === '1' || flag === 'true' || flag === 'yes') {
+          // eslint-disable-next-line no-console
+          console.log('[SendAssetModal]', ...args);
+        }
+      } catch {
+        // eslint-disable-next-line no-console
+        console.log('[SendAssetModal]', ...args);
+      }
+    };
     (async () => {
       try {
         // Determine if we should restrict the modal list to only the initially selected assets
@@ -85,15 +103,39 @@ export default function SendAssetModal({
         let insc: InscriptionEntry[] = [];
 
         if (hasChrome) {
-          utxos = await new Promise((resolve) => {
-            chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_REQUEST', method: 'getUtxos' }, (resp) => {
-              resolve((resp?.result || []) as Utxo[]);
-            });
-          });
+          // Fetch base UTXO list plus rare sats/provenance categories
+          const [utxoResp, rareResp] = await Promise.all([
+            new Promise((resolve) => {
+              chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_REQUEST', method: 'getUtxos' }, (resp) => resolve(resp));
+            }),
+            new Promise((resolve) => {
+              chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_REQUEST', method: 'getRareSats' }, (resp) => resolve(resp));
+            })
+          ]);
+          const utxoList = (utxoResp as any)?.result || [];
+          const rareList: Array<{ txid: string; vout: number; hasRareSats: boolean; rareCategories?: string[] }> = ((rareResp as any)?.result || []);
+          const rareMap = new Map<string, { hasRareSats: boolean; rareCategories?: string[] }>();
+          for (const r of rareList) rareMap.set(`${r.txid}:${r.vout}`, { hasRareSats: r.hasRareSats, rareCategories: r.rareCategories });
+          utxos = utxoList.map((u: any) => {
+            const key = `${u.txid}:${u.vout}`;
+            const r = rareMap.get(key);
+            return { ...u, ...(r || {}) };
+          }) as Utxo[];
           insc = await new Promise((resolve) => {
             chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_REQUEST', method: 'getInscriptions' }, (resp) => {
               resolve((resp?.result || []) as InscriptionEntry[]);
             });
+          });
+          devLog('Background returned', {
+            utxoCount: utxos.length,
+            rareAnnotated: utxos.filter(u => (u as any).hasRareSats || (u as any).rareCategories?.length).length,
+            inscCount: insc.length,
+            rareSample: utxos.filter(u => (u as any).hasRareSats || (u as any).rareCategories?.length).slice(0,5).map(u => ({
+              outpoint: `${(u as any).txid}:${(u as any).vout}`,
+              hasRare: (u as any).hasRareSats,
+              cats: (u as any).rareCategories || []
+            })),
+            inscSample: insc.slice(0, 5).map((e) => ({ outpoint: `${e.txid}:${e.vout}`, ids: (e.inscriptions || []).map((x: any) => (typeof x === 'string' ? x : (x?.id || x?.inscription_id))).filter(Boolean) }))
           });
         } else {
           // Fallback for non-extension context: best-effort hydrate from network
@@ -121,6 +163,7 @@ export default function SendAssetModal({
               const inscriptions = ids;
               return { txid, vout, inscriptions } as InscriptionEntry;
             }).filter(e => e && typeof e.txid === 'string' && Number.isFinite(e.vout));
+            devLog('Fallback resolved inscriptions', { count: insc.length, sample: insc.slice(0, 5).map(e => ({ outpoint: `${e.txid}:${e.vout}`, ids: e.inscriptions })) });
           } catch {}
         }
 
@@ -164,7 +207,10 @@ export default function SendAssetModal({
           }
         }
 
-        if (alive) setAssets(selectable);
+        if (alive) {
+          setAssets(selectable);
+          devLog('Selectable assets prepared', selectable.slice(0, 10).map(a => ({ key: a.key, assetId: a.assetId, postage: a.value })));
+        }
       } catch (e: any) {
         if (alive) setError(e?.message || 'Failed to load assets');
       }
@@ -216,8 +262,27 @@ export default function SendAssetModal({
       const { valid, errors } = validateAssetsForSend(assetsToSend as any);
       if (!valid) throw new Error(errors.join('\n'));
 
+      // Initial vault check: selected asset outpoints
+      const selectedOutpoints = chosen.map(a => a.key || `${a.txid}:${a.vout}`);
+      if (await actionRequires2FA(selectedOutpoints)) {
+        setAuthForKeys(selectedOutpoints);
+        setAuthNeeded(true);
+        setBusy(false);
+        return; // wait for user to submit passcode
+      }
+
       const psbt = await buildAssetSendPsbt(changeAddress, assetsToSend as any, feerate, netName);
       await enrichInputsForSigning(psbt, netName);
+      // Strong vault check: all PSBT inputs (fees may draw from other UTXOs)
+      try {
+        const { required, outpoints } = await psbtRequires2FA(psbt);
+        if (required) {
+          setAuthForKeys(outpoints);
+          setAuthNeeded(true);
+          setBusy(false);
+          return;
+        }
+      } catch {}
       const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
       if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
 
@@ -229,10 +294,42 @@ export default function SendAssetModal({
       const xOnly = node.publicKey.slice(1, 33);
       const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
       const expectedScript = expectedP2TR.output;
+      // Final defense-in-depth vault check before signing
+      try {
+        const { required, outpoints } = await psbtRequires2FA(psbt);
+        if (required) {
+          setAuthForKeys(outpoints);
+          setAuthNeeded(true);
+          setBusy(false);
+          return; // require passcode again if state changed mid-flight
+        }
+      } catch {}
       const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
       if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
 
       const { txid } = await pushPsbt(psbt, true);
+      try {
+        // Persist predicted inscription locations immediately so UI shows them before external indexers catch up
+        const { saveOutpointToDb } = await import('../utils/assetDb');
+        // Asset outputs are placed first in the PSBT outputs, in the same order as `assetsToSend`
+        for (let i = 0; i < assetsToSend.length; i++) {
+          const a = assetsToSend[i];
+          const newOutpoint = `${txid}:${i}`;
+          const inscriptionIds: string[] = [];
+          // Prefer explicit assetId if provided; otherwise fall back to best-effort from original outpoint key
+          if (a.assetId && typeof a.assetId === 'string') inscriptionIds.push(a.assetId);
+          try {
+            if (inscriptionIds.length === 0) {
+              const { resolveOutpointInscriptionIds } = await import('../utils/inscriptions');
+              const ids = await resolveOutpointInscriptionIds(a.txid, a.vout);
+              if (Array.isArray(ids) && ids.length) inscriptionIds.push(...ids);
+            }
+          } catch {}
+          await saveOutpointToDb({ outpoint: newOutpoint, txid, vout: i, inscriptionIds, updatedAt: Date.now() });
+          // eslint-disable-next-line no-console
+          try { const flag = (localStorage.getItem('dev.logs') || '').toLowerCase(); if (flag === '1' || flag === 'true' || flag === 'yes') console.log('[SendAssetModal] Saved predicted outpoint', { outpoint: newOutpoint, inscriptionIds }); } catch {}
+        }
+      } catch {}
       setSuccessTxId(txid);
       setTimeout(() => onClose(), 5000);
     } catch (e: any) {
@@ -242,7 +339,113 @@ export default function SendAssetModal({
     }
   }
 
+  async function confirmAuthAndSend() {
+    setBusy(true); setError(null);
+    try {
+      if (!passcode) throw new Error('Enter passcode');
+      const ok = await verifyPasscode(passcode);
+      if (!ok) throw new Error('Invalid passcode');
+      setAuthNeeded(false);
+      // Re-run the send flow after auth passes
+      // Build the same selection
+      const chosen = assets.filter(a => a.selected);
+      const assetsToSend = chosen.map(a => ({
+        txid: a.txid,
+        vout: a.vout,
+        value: a.value,
+        assetType: 'inscription' as const,
+        assetId: a.assetId || `${a.txid}:${a.vout}`,
+        destination: (perAssetMode ? (a.to || '') : globalDest).trim(),
+      }));
+      const psbt = await buildAssetSendPsbt(changeAddress, assetsToSend as any, feerate, netName);
+      await enrichInputsForSigning(psbt, netName);
+      const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
+      if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
+      const seed = passphrase
+        ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
+        : await mnemonicToSeed(mnemonic);
+      const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
+      const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+      const xOnly = node.publicKey.slice(1, 33);
+      const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
+      const expectedScript = expectedP2TR.output;
+      // Final defense-in-depth vault check before signing (auth path)
+      try {
+        const { required, outpoints } = await psbtRequires2FA(psbt);
+        if (required) {
+          // If still requires 2FA, ensure user stays in auth flow
+          setAuthForKeys(outpoints);
+          setAuthNeeded(true);
+          setBusy(false);
+          return;
+        }
+      } catch {}
+      const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
+      if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
+      const { txid } = await pushPsbt(psbt, true);
+      try {
+        const { saveOutpointToDb } = await import('../utils/assetDb');
+        const { resolveOutpointInscriptionIds } = await import('../utils/inscriptions');
+        // Reconstruct the same assetsToSend used for the PSBT
+        const chosen = assets.filter(a => a.selected);
+        const assetsToSend = chosen.map(a => ({
+          txid: a.txid,
+          vout: a.vout,
+          value: a.value,
+          assetType: 'inscription' as const,
+          assetId: a.assetId || `${a.txid}:${a.vout}`,
+          destination: (perAssetMode ? (a.to || '') : globalDest).trim(),
+        }));
+        for (let i = 0; i < assetsToSend.length; i++) {
+          const a = assetsToSend[i];
+          const newOutpoint = `${txid}:${i}`;
+          const inscriptionIds: string[] = [];
+          if (a.assetId && typeof a.assetId === 'string') inscriptionIds.push(a.assetId);
+          try {
+            if (inscriptionIds.length === 0) {
+              const ids = await resolveOutpointInscriptionIds(a.txid, a.vout);
+              if (Array.isArray(ids) && ids.length) inscriptionIds.push(...ids);
+            }
+          } catch {}
+          await saveOutpointToDb({ outpoint: newOutpoint, txid, vout: i, inscriptionIds, updatedAt: Date.now() });
+          try { const flag = (localStorage.getItem('dev.logs') || '').toLowerCase(); if (flag === '1' || flag === 'true' || flag === 'yes') console.log('[SendAssetModal] Saved predicted outpoint', { outpoint: newOutpoint, inscriptionIds }); } catch {}
+        }
+      } catch {}
+      setSuccessTxId(txid);
+      setTimeout(() => onClose(), 5000);
+    } catch (e: any) {
+      setError(e?.message || 'Auth failed');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+
   if (!isOpen) return null;
+  // Inline components to render vaulted status and provide an explicit Add/Remove to Vault button
+  function VaultStatus({ assetKey }: { assetKey: string }) {
+    const [vaulted, setVaulted] = React.useState<boolean | null>(null);
+    React.useEffect(() => {
+      let alive = true;
+      import('../utils/vault').then(async m => {
+        const v = await m.isAssetVaulted(assetKey);
+        if (alive) setVaulted(v);
+      }).catch(() => setVaulted(null));
+      return () => { alive = false; };
+    }, [assetKey]);
+    return (
+      <span className={`vault-badge ${vaulted ? 'vaulted' : 'unvaulted'}`} title={vaulted ? 'Vaulted (requires 2-step if enabled)' : 'Not vaulted'}>
+        {vaulted && (
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden>
+            <path d="M12 1a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5zm-3 8V6a3 3 0 1 1 6 0v3H9z"/>
+          </svg>
+        )}
+        {vaulted ? 'Vaulted' : 'Unvaulted'}
+      </span>
+    );
+  }
+
+  // Intentionally no inline add/remove controls here to avoid UX confusion.
   return (
     <div className="modal-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal" role="dialog" aria-modal="true" aria-label="Send Asset">
@@ -301,7 +504,11 @@ export default function SendAssetModal({
                               <span className="subtitle" style={{ fontSize: 11 }}>UTXO: {a.txid.slice(0,8)}…:{a.vout}</span>
                             </div>
                           </label>
-                          <span className="badge" title="Postage value">{a.value} sats</span>
+                          <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                            <span className="badge" title="Postage value">{a.value} sats</span>
+                            {/* Vault status only (manage vaulting from Asset Viewer or Vault tab). Always check by outpoint key. */}
+                            <VaultStatus assetKey={a.key} />
+                          </div>
                         </div>
                         {perAssetMode && a.selected && (
                           <div className="row" style={{ marginTop: 6 }}>
@@ -329,11 +536,21 @@ export default function SendAssetModal({
                   </div>
                 </div>
 
+                {authNeeded && (
+                  <div className="col" style={{ gap: 6, marginTop: 8 }}>
+                    <div className="subtitle">Vault Passcode Required</div>
+                    <input type="password" placeholder="Enter passcode" value={passcode} onChange={(e) => setPasscodeInput(e.target.value)} />
+                    <div className="row" style={{ gap: 8 }}>
+                      <button type="button" className="btn-secondary" onClick={() => { setAuthNeeded(false); setPasscodeInput(''); }}>Cancel</button>
+                      <button type="button" className="badge-btn" onClick={confirmAuthAndSend} disabled={!passcode || busy}>Verify & Continue</button>
+                    </div>
+                  </div>
+                )}
                 {error && <div style={{ color: '#e74c3c' }}>{error}</div>}
               </div>
 
               <div className="modal-actions">
-                <button type="submit" disabled={busy || !anySelected || (!perAssetMode ? !globalDest : assets.filter(a => a.selected).some(a => !a.to))}>
+                <button type="submit" disabled={busy || authNeeded || !anySelected || (!perAssetMode ? !globalDest : assets.filter(a => a.selected).some(a => !a.to))}>
                   {busy ? 'Sending…' : 'Build, Sign & Send'}
                 </button>
               </div>

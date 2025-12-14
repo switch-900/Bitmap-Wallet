@@ -490,7 +490,27 @@ export async function checkUtxoForAssets(txid, vout, utxoValue = 0) {
     const data = utxoRes.data || {};
     result.details.utxoData = data;
     result.hasInscriptions = !!(data.inscriptions?.length);
-    result.hasRunes = !!(data.runes && Object.keys(data.runes).length);
+    // Normalize possible runes structures from ordinals.com
+    const normRunes = (() => {
+      const r = data?.runes;
+      if (!r) return {};
+      if (Array.isArray(r)) {
+        const out = {};
+        for (const it of r) {
+          const key = (it?.rune || it?.id || it?.name || '').toString();
+          let amt = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
+          if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
+          if (key) out[key] = amt ?? 0;
+        }
+        return out;
+      }
+      if (typeof r === 'object') {
+        if (r.balances && typeof r.balances === 'object') return r.balances;
+        return r;
+      }
+      return {};
+    })();
+    result.hasRunes = !!(normRunes && Object.keys(normRunes).length);
     result.hasSatRanges = !!(data.sat_ranges?.length);
 
     if (result.hasInscriptions || result.hasRunes) {

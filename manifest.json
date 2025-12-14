@@ -3,13 +3,15 @@
   "name": "BitmapWallet",
   "version": "0.1.2",
   "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "alarms", "tabs"],
   "host_permissions": [
     "https://mempool.space/*",
     "https://*.mempool.space/*",
     "https://ordinals.com/*",
     "https://*.ordinals.com/*",
-    "https://blockchain.info/*"
+    "https://blockchain.info/*",
+    "https://api-mainnet.magiceden.dev/*",
+    "https://*.magiceden.dev/*"
   ],
   "background": {
     "service_worker": "dist/background.js"
@@ -33,13 +35,14 @@
     "128": "public/store_icon_128x128.png"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; connect-src 'self' https://mempool.space https://*.mempool.space https://ordinals.com https://*.ordinals.com https://blockchain.info wss://mempool.space wss://*.mempool.space; img-src 'self' data: https://ordinals.com https://*.ordinals.com https://img-cdn.magiceden.dev https://media.cdn.magiceden.dev; media-src 'self' https://ordinals.com https://*.ordinals.com data:; frame-src 'self' https://ordinals.com https://*.ordinals.com blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "default-src 'self'; connect-src 'self' https://mempool.space https://*.mempool.space https://ordinals.com https://*.ordinals.com https://blockchain.info https://api-mainnet.magiceden.dev https://*.magiceden.dev wss://mempool.space wss://*.mempool.space; img-src 'self' data: https://ordinals.com https://*.ordinals.com https://img-cdn.magiceden.dev https://media.cdn.magiceden.dev; media-src 'self' https://ordinals.com https://*.ordinals.com data:; frame-src 'self' https://ordinals.com https://*.ordinals.com blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
   "web_accessible_resources": [
     {
       "resources": [
         "dist/*.wasm",
-        "dist/inpage.js"
+        "dist/inpage.js",
+        "dist/btcapi.js"
       ],
       "matches": ["<all_urls>"]
     }

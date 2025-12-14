@@ -3,13 +3,15 @@ import React from 'react';
 type Props = {
   onSendBtc: () => void;
   onSendAsset: () => void;
+  onAddToVault?: () => void;
   selectionMode?: boolean;
   selectionCount?: number;
   onCancelSelection?: () => void;
   onContinueSelection?: () => void;
+  selectionPurpose?: 'send' | 'vault' | null;
+  onConfirmVaultSelection?: () => void;
 };
-
-export default function BottomNav({ onSendBtc, onSendAsset, selectionMode = false, selectionCount = 0, onCancelSelection, onContinueSelection }: Props) {
+export default function BottomNav({ onSendBtc, onSendAsset, onAddToVault, selectionMode = false, selectionCount = 0, onCancelSelection, onContinueSelection, selectionPurpose = null, onConfirmVaultSelection }: Props) {
   return (
     <nav className="bottom-nav" role="navigation" aria-label="Wallet actions">
       {!selectionMode ? (
@@ -30,6 +32,16 @@ export default function BottomNav({ onSendBtc, onSendAsset, selectionMode = fals
             </span>
             <span>Send Asset</span>
           </button>
+          {onAddToVault && (
+            <button className="bottom-nav-btn" onClick={onAddToVault} aria-label="Add to Vault">
+              <span className="icon" aria-hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <path d="M12 2a10 10 0 1 0 10 10A10.011 10.011 0 0 0 12 2zm1 15h-2v-4H7v-2h4V7h2v4h4v2h-4z"/>
+                </svg>
+              </span>
+              <span>Add to Vault</span>
+            </button>
+          )}
         </>
       ) : (
         <>
@@ -41,14 +53,25 @@ export default function BottomNav({ onSendBtc, onSendAsset, selectionMode = fals
             </span>
             <span>Cancel</span>
           </button>
-          <button className="bottom-nav-btn" onClick={onContinueSelection} disabled={selectionCount <= 0} aria-label="Continue with selected assets">
-            <span className="icon" aria-hidden>
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
-                <path d="M8 5l8 7-8 7V5z"/>
-              </svg>
-            </span>
-            <span>Continue {selectionCount > 0 ? `(${selectionCount})` : ''}</span>
-          </button>
+          {selectionPurpose === 'vault' ? (
+            <button className="bottom-nav-btn" onClick={onConfirmVaultSelection} disabled={selectionCount <= 0} aria-label="Confirm add to vault">
+              <span className="icon" aria-hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/>
+                </svg>
+              </span>
+              <span>Confirm {selectionCount > 0 ? `(${selectionCount})` : ''}</span>
+            </button>
+          ) : (
+            <button className="bottom-nav-btn" onClick={onContinueSelection} disabled={selectionCount <= 0} aria-label="Continue with selected assets">
+              <span className="icon" aria-hidden>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+                  <path d="M8 5l8 7-8 7V5z"/>
+                </svg>
+              </span>
+              <span>Continue {selectionCount > 0 ? `(${selectionCount})` : ''}</span>
+            </button>
+          )}
         </>
       )}
     </nav>

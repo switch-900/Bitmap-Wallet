@@ -16,17 +16,17 @@ export type PsbtInfo = {
 export function PsbtSummary({ info, multiCount }: { info: PsbtInfo; multiCount?: number }) {
   return (
     <div className="mt-12" style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}>
-      <div className="subtitle">PSBT summary</div>
+      <div className="subtitle" style={{ marginBottom: 8 }}>PSBT summary</div>
 
       <div className="kv mt-8" style={{ minWidth: 0 }}>
         <div>Total outputs:</div>
-        <div>{info.totalOut} sats</div>
+        <div className="mono">{info.totalOut.toLocaleString()} sats</div>
         {typeof info.totalIn === 'number' && (
           <>
             <div>Total inputs:</div>
-            <div>{info.totalIn} sats</div>
+            <div className="mono">{info.totalIn.toLocaleString()} sats</div>
             <div>Estimated fee:</div>
-            <div>{info.fee} sats</div>
+            <div className="mono">{info.fee?.toLocaleString() || 0} sats</div>
           </>
         )}
       </div>
@@ -39,23 +39,23 @@ export function PsbtSummary({ info, multiCount }: { info: PsbtInfo; multiCount?:
 
       {info.inputs && info.inputs.length > 0 && (
         <div className="mt-12" style={{ minWidth: 0 }}>
-          <div className="subtitle">Inputs</div>
-          <ul style={{ paddingLeft: 18, margin: 0 }}>
+          <div className="subtitle" style={{ marginBottom: 8 }}>Inputs</div>
+          <ul style={{ paddingLeft: 18, margin: '8px 0 0 0', listStyleType: 'disc' }}>
             {info.inputs.map((i, idx) => (
-              <li key={idx} className="mono" style={{ overflowWrap: 'anywhere' }}>
-                {i.txid}:{i.vout} → {typeof i.value === 'number' ? `${i.value} sats` : 'value unknown'} from {i.address || i.scriptHex}
+              <li key={idx} className="mono" style={{ overflowWrap: 'anywhere', fontSize: 12, marginBottom: 6, lineHeight: 1.5 }}>
+                {i.txid.slice(0, 12)}…:{i.vout} → {typeof i.value === 'number' ? `${i.value.toLocaleString()} sats` : 'value unknown'} from {i.address?.slice(0, 20) || i.scriptHex.slice(0, 20)}…
               </li>
             ))}
           </ul>
         </div>
       )}
 
-      <div className="mt-8" style={{ minWidth: 0 }}>
-        <div className="subtitle">Outputs</div>
-        <ul style={{ paddingLeft: 18, margin: 0 }}>
+      <div className="mt-12" style={{ minWidth: 0 }}>
+        <div className="subtitle" style={{ marginBottom: 8 }}>Outputs</div>
+        <ul style={{ paddingLeft: 18, margin: '8px 0 0 0', listStyleType: 'disc' }}>
           {info.outputs.map((o, idx) => (
-            <li key={idx} className="mono" style={{ overflowWrap: 'anywhere' }}>
-              {o.address || o.scriptHex} ← {o.value} sats
+            <li key={idx} className="mono" style={{ overflowWrap: 'anywhere', fontSize: 12, marginBottom: 6, lineHeight: 1.5 }}>
+              {o.address?.slice(0, 30) || o.scriptHex.slice(0, 30)}… ← {o.value.toLocaleString()} sats
             </li>
           ))}
         </ul>
@@ -75,11 +75,11 @@ export function PsbtSummary({ info, multiCount }: { info: PsbtInfo; multiCount?:
 
       {info.decoded && (
         <div className="mt-12" style={{ minWidth: 0 }}>
-          <div className="subtitle">Decoded PSBT (JSON)</div>
-          <div className="card" style={{ maxHeight: 240, overflowY: 'auto', overflowX: 'hidden' }}>
+          <div className="subtitle" style={{ marginBottom: 8 }}>Decoded PSBT (JSON)</div>
+          <div className="card" style={{ padding: 12, maxHeight: 240, overflowY: 'auto', overflowX: 'hidden' }}>
             <pre
               className="mono"
-              style={{ whiteSpace: 'pre-wrap', margin: 0, overflowWrap: 'anywhere' }}
+              style={{ whiteSpace: 'pre-wrap', margin: 0, overflowWrap: 'anywhere', fontSize: 11, lineHeight: 1.4 }}
             >{JSON.stringify(info.decoded, null, 2)}</pre>
           </div>
         </div>

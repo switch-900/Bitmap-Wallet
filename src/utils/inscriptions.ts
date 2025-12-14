@@ -7,6 +7,88 @@ import { MondrianLayout, getSquareSize } from '../bitmap/mondrian';
 const inscriptionCache: Map<string, { kind: 'image' | 'text'; url?: string; text?: string; contentType?: string }> = new Map();
 const outpointIdCache: Map<string, string[]> = new Map();
 
+// Minimal dev logger (enable with localStorage.setItem('dev.logs','1'))
+function devLog(...args: any[]) {
+  try {
+    const flag = (localStorage.getItem('dev.logs') || '').toLowerCase();
+    if (flag === '1' || flag === 'true' || flag === 'yes') {
+      // eslint-disable-next-line no-console
+      console.log('[inscriptions]', ...args);
+    }
+  } catch {
+    // eslint-disable-next-line no-console
+    console.log('[inscriptions]', ...args);
+  }
+}
+
+export interface InscriptionFullMetadata {
+  id: string;
+  number?: number;
+  contentType?: string;
+  contentLength?: number;
+  parent?: string;
+  delegate?: string;
+  metaprotocol?: string;
+  metadata?: Record<string, any>;
+  sat?: number;
+  timestamp?: number;
+}
+
+/**
+ * Fetch complete inscription metadata including parent, delegate, etc.
+ * Parses from ordinals.com HTML page
+ */
+export async function fetchInscriptionFullMetadata(inscriptionId: string): Promise<InscriptionFullMetadata | null> {
+  try {
+    const response = await fetch(`https://ordinals.com/inscription/${inscriptionId}`);
+    if (!response.ok) return null;
+    
+    const html = await response.text();
+    
+    // Parse metadata from HTML
+    const metadata: InscriptionFullMetadata = { id: inscriptionId };
+    
+    // Extract inscription number
+    const numberMatch = html.match(/inscription (\d+)/i);
+    if (numberMatch) metadata.number = Number(numberMatch[1]);
+    
+    // Extract content type
+    const contentTypeMatch = html.match(/content type<\/dt>\s*<dd[^>]*>([^<]+)/i);
+    if (contentTypeMatch) metadata.contentType = contentTypeMatch[1].trim();
+    
+    // Extract content length
+    const contentLengthMatch = html.match(/content length<\/dt>\s*<dd[^>]*>(\d+)/i);
+    if (contentLengthMatch) metadata.contentLength = Number(contentLengthMatch[1]);
+    
+    // Extract parent
+    const parentMatch = html.match(/parent<\/dt>\s*<dd[^>]*><a[^>]*>([^<]+)/i);
+    if (parentMatch) metadata.parent = parentMatch[1].trim();
+    
+    // Extract delegate
+    const delegateMatch = html.match(/delegate<\/dt>\s*<dd[^>]*><a[^>]*>([^<]+)/i);
+    if (delegateMatch) metadata.delegate = delegateMatch[1].trim();
+    
+    // Extract metaprotocol
+    const metaprotocolMatch = html.match(/metaprotocol<\/dt>\s*<dd[^>]*>([^<]+)/i);
+    if (metaprotocolMatch) metadata.metaprotocol = metaprotocolMatch[1].trim();
+    
+    // Extract sat number
+    const satMatch = html.match(/sat<\/dt>\s*<dd[^>]*><a[^>]*>(\d+)/i);
+    if (satMatch) metadata.sat = Number(satMatch[1]);
+    
+    // Extract timestamp
+    const timestampMatch = html.match(/timestamp<\/dt>\s*<dd[^>]*><time[^>]*>([^<]+)/i);
+    if (timestampMatch) {
+      metadata.timestamp = new Date(timestampMatch[1].trim()).getTime();
+    }
+    
+    return metadata;
+  } catch (err) {
+    devLog('Failed to fetch inscription metadata:', err);
+    return null;
+  }
+}
+
 export function buildInscriptionId(txid: string, vout?: number, inscriptionIndex?: number) {
   // Per user guidance: id is `${txid}i<index>`; default index uses vout when not provided
   const idx = typeof inscriptionIndex === 'number' ? inscriptionIndex : (typeof vout === 'number' ? vout : 0);
@@ -35,6 +117,58 @@ export function parseBitmapOrParcelContent(content: string): BitmapOrParcel {
     return { kind: 'bitmap', bitmapNumber };
   }
   return { kind: 'none' };
+}
+
+export async function fetchInscriptionMetadata(inscriptionId: string): Promise<{ sat?: bigint; blockHeight?: number; timestamp?: number; output?: string; satRanges?: Array<[number, number]> } | null> {
+  try {
+    console.log('[inscriptions] Fetching metadata for:', inscriptionId);
+    // Use the JSON API endpoint instead of HTML scraping
+    const res = await fetch(`https://ordinals.com/r/inscription/${inscriptionId}`);
+    if (!res.ok) {
+      console.log('[inscriptions] HTTP error:', res.status);
+      return null;
+    }
+    const data = await res.json();
+    console.log('[inscriptions] API response:', data);
+    
+    // Extract sat number from JSON response
+    const satNumber = data.sat ? BigInt(data.sat) : undefined;
+    const blockHeight = data.height ? parseInt(data.height, 10) : undefined;
+    const timestamp = data.timestamp ? parseInt(data.timestamp, 10) : undefined;
+    const output = data.output || undefined;
+    
+    console.log('[inscriptions] Parsed values:', { satNumber: satNumber?.toString(), blockHeight, timestamp, output });
+    
+    // If we have the output, fetch the UTXO sat_ranges
+    let satRanges: Array<[number, number]> | undefined;
+    if (output) {
+      try {
+        const outputRes = await fetch(`https://ordinals.com/r/output/${output}`);
+        if (outputRes.ok) {
+          const outputData = await outputRes.json();
+          if (outputData.sat_ranges && Array.isArray(outputData.sat_ranges)) {
+            satRanges = outputData.sat_ranges;
+            console.log('[inscriptions] UTXO sat_ranges:', satRanges);
+          }
+        }
+      } catch (err) {
+        console.error('[inscriptions] Error fetching output data:', err);
+      }
+    }
+    
+    const result = {
+      sat: satNumber,
+      blockHeight,
+      timestamp,
+      output,
+      satRanges,
+    };
+    console.log('[inscriptions] Final metadata:', result);
+    return result;
+  } catch (error) {
+    console.error('[inscriptions] Error fetching metadata:', error);
+    return null;
+  }
 }
 
 export async function fetchInscriptionContent(inscriptionId: string): Promise<{ kind: 'image' | 'text'; url?: string; text?: string; contentType?: string }>
@@ -203,12 +337,14 @@ export async function resolveOutpointInscriptionIds(txid: string, vout: number):
     const rec = await getOutpointFromDb(outpoint);
     if (rec?.inscriptionIds?.length) {
       outpointIdCache.set(outpoint, rec.inscriptionIds);
+      devLog('resolveOutpointInscriptionIds (persistent cache hit)', { outpoint, ids: rec.inscriptionIds });
       return rec.inscriptionIds;
     }
   } catch {}
   const res = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
   if (!res.ok) {
     outpointIdCache.set(outpoint, []);
+    devLog('resolveOutpointInscriptionIds (network miss)', { outpoint, status: res.status, ids: [] });
     return [];
   }
   const json = await res.json().catch(() => null);
@@ -221,6 +357,7 @@ export async function resolveOutpointInscriptionIds(txid: string, vout: number):
   }
   outpointIdCache.set(outpoint, ids);
   try { await saveOutpointToDb({ outpoint, txid, vout, inscriptionIds: ids, updatedAt: Date.now() }); } catch {}
+  devLog('resolveOutpointInscriptionIds (network)', { outpoint, ids });
   return ids;
 }
 

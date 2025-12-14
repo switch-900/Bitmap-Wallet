@@ -3,10 +3,6 @@
 import { storage } from './utils/storage';
 import * as bitcoin from 'bitcoinjs-lib';
 import { pushPsbt as pushPsbtUtil, buildSelfSendPsbt, buildSendPsbt } from './utils/psbt';
-// Rare sats detection helper (JS module with exports)
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore
-import { analyzeSatRanges } from './utils/utxoFilter';
 // Bitmap helpers
 import { resolveOutpointInscriptionIds, fetchInscriptionContent, parseBitmapOrParcelContent } from './utils/inscriptions';
 import { getInscriptionFromDb } from './utils/assetDb';
@@ -19,6 +15,121 @@ import { createRequest, awaitDecision, openApprovalWindow, getOriginFromSender, 
 console.log('BitmapWallet background: starting service worker');
 chrome.runtime.onInstalled.addListener(() => {
   console.log('BitmapWallet extension installed.');
+});
+
+// --- Background block subscription and snapshot cache ---
+let blocksWs: WebSocket | null = null;
+let wsReconnectAttempts = 0;
+const MAX_RECONNECT_DELAY = 60000; // 1 minute max
+let lastBlockHeight: number | undefined = undefined;
+let lastSnapshotAt = 0;
+const MIN_SNAPSHOT_INTERVAL_MS = 5000; // throttle refreshes
+
+async function refreshWalletSnapshot(reason: string = 'periodic') {
+  try {
+    const now = Date.now();
+    if (now - lastSnapshotAt < MIN_SNAPSHOT_INTERVAL_MS) return;
+    lastSnapshotAt = now;
+    const addr = await storage.get<string>('currentAddress');
+    if (!addr) return;
+    const settings = (await storage.get<any>('settings')) || {};
+    const net = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+    const base = net === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
+    const res = await fetch(`${base}/api/address/${addr}/utxo`);
+    if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
+    const utxos: Array<any> = await res.json();
+    // Enrich with inscriptions info on mainnet only
+    const enriched: Array<any> = [];
+    for (const u of utxos) {
+      if (net === 'mainnet') {
+        try {
+          const outpoint = `${u.txid}:${u.vout}`;
+          const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
+          if (o.ok) {
+            const data = await o.json().catch(() => ({}));
+            const inscriptions = Array.isArray(data?.inscriptions) ? data.inscriptions : [];
+            enriched.push({ ...u, inscriptions });
+            continue;
+          }
+        } catch {}
+      }
+      enriched.push({ ...u, inscriptions: [] });
+    }
+    await storage.set('walletSnapshot', { address: addr, network: net, updatedAt: Date.now(), utxos: enriched, reason });
+    if (typeof lastBlockHeight === 'number') {
+      await storage.set('lastBlockHeight', lastBlockHeight);
+    }
+  } catch {
+    // ignore background refresh failures
+  }
+}
+
+function connectBlocksWebSocket() {
+  // Close existing
+  try { blocksWs?.close(); } catch {}
+  blocksWs = null;
+  
+  try {
+    const ws = new WebSocket('wss://mempool.space/api/v1/ws');
+    blocksWs = ws;
+    
+    ws.onopen = () => {
+      wsReconnectAttempts = 0; // Reset on successful connection
+      try { ws.send(JSON.stringify({ action: 'want', data: ['blocks'] })); } catch {}
+    };
+    
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        // Common message shapes include arrays of blocks or single block objects
+        if (Array.isArray(msg) && msg.length && typeof msg[0]?.height === 'number') {
+          lastBlockHeight = msg[0].height;
+        } else if (typeof msg?.height === 'number') {
+          lastBlockHeight = msg.height;
+        }
+      } catch {}
+      // Throttled refresh on any block event
+      refreshWalletSnapshot('block');
+    };
+    
+    ws.onerror = (error) => {
+      console.warn('[WebSocket] Connection error:', error);
+      // Exponential backoff retry
+      const delay = Math.min(1000 * Math.pow(2, wsReconnectAttempts), MAX_RECONNECT_DELAY);
+      wsReconnectAttempts++;
+      setTimeout(connectBlocksWebSocket, delay);
+    };
+    
+    ws.onclose = (event) => {
+      // Don't spam reconnects if network is suspended
+      if (event.code === 1006) {
+        // Abnormal closure - likely network issue, use longer delay
+        const delay = Math.min(5000 * Math.pow(2, wsReconnectAttempts), MAX_RECONNECT_DELAY);
+        wsReconnectAttempts++;
+        setTimeout(connectBlocksWebSocket, delay);
+      } else {
+        // Normal closure or other codes - shorter delay
+        const delay = Math.min(3000 * Math.pow(2, wsReconnectAttempts), MAX_RECONNECT_DELAY);
+        wsReconnectAttempts++;
+        setTimeout(connectBlocksWebSocket, delay);
+      }
+    };
+  } catch (err) {
+    console.warn('[WebSocket] Failed to create connection:', err);
+    // Retry after backoff if constructor fails
+    const delay = Math.min(5000 * Math.pow(2, wsReconnectAttempts), MAX_RECONNECT_DELAY);
+    wsReconnectAttempts++;
+    setTimeout(connectBlocksWebSocket, delay);
+  }
+}
+
+// Kick off background tasks when service worker starts
+connectBlocksWebSocket();
+refreshWalletSnapshot('startup');
+// Periodic keep-alive refresh to update snapshot even if WS misses
+try { chrome.alarms.create('bitmapwallet-snapshot', { periodInMinutes: 5 }); } catch {}
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a?.name === 'bitmapwallet-snapshot') refreshWalletSnapshot('alarm');
 });
 
 // Broadcast storage-driven changes (address/network) to content scripts as provider events
@@ -48,9 +159,32 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   });
 });
 
+import * as btcapi from './background/btcapi';
+
 // Simple RPC handler for inpage provider requests
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.channel !== 'bitmapwallet') return;
+  if (!msg || (msg.channel !== 'bitmapwallet' && msg.channel !== 'btcapi')) return;
+  
+  // Handle btcapi messages
+  if (msg.channel === 'btcapi') {
+    const { action, data } = msg;
+    const tabId = sender.tab?.id;
+    
+    (async () => {
+      try {
+        const result = await btcapi.handleBtcapiMessage(action, data, tabId);
+        sendResponse({ success: true, data: result });
+      } catch (error: any) {
+        console.error('[btcapi] Error:', error);
+        sendResponse({ success: false, error: error.message, stack: error.stack });
+      }
+    })();
+    
+    return true; // Keep message channel open for async response
+  }
+  
+  // Original bitmapwallet handler continues below
+  if (msg.channel !== 'bitmapwallet') return;
 
   // Popup-direct PSBT summarization (respond via sendResponse so popup can await)
   if (msg.type === 'BITMAP_WALLET_SUMMARIZE_PSBT') {
@@ -140,6 +274,47 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         switch (method) {
           case 'ping': {
             respond({ result: 'pong' });
+            break;
+          }
+          case 'getFeeRate': {
+            try {
+              const settings = (await storage.get<any>('settings')) || {};
+              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
+              const res = await fetch(`${base}/api/v1/fees/recommended`);
+              if (!res.ok) throw new Error(`Failed to fetch fees (${res.status})`);
+              const fees = await res.json();
+              // Normalize keys to expected output
+              const result = {
+                fastestFee: Number(fees.fastestFee) || 0,
+                halfHourFee: Number(fees.halfHourFee) || 0,
+                hourFee: Number(fees.hourFee) || 0,
+                economyFee: Number(fees.economyFee) || 0,
+                minimumFee: Number(fees.minimumFee) || 0,
+              };
+              const target: string | undefined = params?.target && String(params.target);
+              if (target) {
+                const t = target.toLowerCase();
+                const map: Record<string, number> = {
+                  'fastest': result.fastestFee,
+                  'fast': result.fastestFee,
+                  'halfhour': result.halfHourFee,
+                  'half': result.halfHourFee,
+                  'medium': result.halfHourFee,
+                  'hour': result.hourFee,
+                  'slow': result.hourFee,
+                  'economy': result.economyFee,
+                  'minimum': result.minimumFee,
+                  'min': result.minimumFee,
+                };
+                const val = map[t];
+                if (typeof val === 'number') { respond({ result: val }); }
+                else { respond({ result }); }
+              } else {
+                respond({ result });
+              }
+            } catch (e: any) {
+              respond({ error: { code: -32000, message: e?.message || 'getFeeRate failed' } });
+            }
             break;
           }
           case 'requestAccounts': {
@@ -449,12 +624,31 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                     // Exclude if inscriptions, non-empty runes, or rare sats (sat_ranges with rarity != common)
                     let hasRare = false;
                     try {
-                      if (Array.isArray(data?.sat_ranges) && data.sat_ranges.length) {
-                        const rar = analyzeSatRanges(data.sat_ranges);
-                        hasRare = !!rar?.hasRareSats;
-                      }
+                // We no longer compute local rarity here; Magic Eden API is the source of truth.
+                // Keep compatibility by leaving hasRare false and rarities undefined in this code path.
                     } catch {}
-                    const hasAssets = (data?.inscriptions?.length) || (data?.runes && Object.keys(data.runes).length) || hasRare;
+                    // Normalize potential runes structures from ordinals.com
+                    const normRunes = (() => {
+                      const r = (data as any)?.runes;
+                      if (!r) return {} as Record<string, any>;
+                      if (Array.isArray(r)) {
+                        const out: Record<string, any> = {};
+                        for (const it of r) {
+                          const key = (it?.rune || it?.id || it?.name || '').toString();
+                          let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
+                          if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
+                          if (key) out[key] = amt ?? 0;
+                        }
+                        return out;
+                      }
+                      if (typeof r === 'object') {
+                        if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
+                        return r as Record<string, any>;
+                      }
+                      return {} as Record<string, any>;
+                    })();
+                    const hasRunes = normRunes && Object.keys(normRunes).length > 0;
+                    const hasAssets = (data?.inscriptions?.length) || hasRunes || hasRare;
                     if (!hasAssets) results.push(u);
                   } catch {
                     // If ordinals check fails, err on the side of excluding only if value is suspicious
@@ -488,7 +682,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                     const resp = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
                     if (!resp.ok) { results.push({ txid: u.txid, vout: u.vout, runes: {} }); continue; }
                     const data = await resp.json().catch(() => ({}));
-                    const runes = (data?.runes && Object.keys(data.runes).length) ? data.runes : {};
+                    // Normalize various possible runes response shapes
+                    const runes = (() => {
+                      const r = (data as any)?.runes;
+                      if (!r) return {} as Record<string, any>;
+                      if (Array.isArray(r)) {
+                        const out: Record<string, any> = {};
+                        for (const it of r) {
+                          const key = (it?.rune || it?.id || it?.name || '').toString();
+                          let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
+                          if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
+                          if (key) out[key] = amt ?? 0;
+                        }
+                        return out;
+                      }
+                      if (typeof r === 'object') {
+                        if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
+                        return r as Record<string, any>;
+                      }
+                      return {} as Record<string, any>;
+                    })();
                     results.push({ txid: u.txid, vout: u.vout, runes });
                   } catch {
                     results.push({ txid: u.txid, vout: u.vout, runes: {} });
@@ -506,33 +719,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               const addr = await storage.get<string>('currentAddress');
               if (!addr) { respond({ result: [] }); break; }
               const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const utxosRes = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!utxosRes.ok) throw new Error(`Failed to fetch UTXOs (${utxosRes.status})`);
-              const utxos: Array<{ txid: string; vout: number; value?: number }> = await utxosRes.json();
-              const results: Array<{ txid: string; vout: number; hasRareSats: boolean; rarities?: any }> = [];
               if (settings.network === 'testnet') {
-                for (const u of utxos) results.push({ txid: u.txid, vout: u.vout, hasRareSats: false });
-              } else {
-                for (const u of utxos) {
-                  try {
-                    const outpoint = `${u.txid}:${u.vout}`;
-                    const resp = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
-                    if (!resp.ok) { results.push({ txid: u.txid, vout: u.vout, hasRareSats: false }); continue; }
-                    const data = await resp.json().catch(() => ({}));
-                    let hasRare = false; let rarities: any = undefined;
-                    if (Array.isArray(data?.sat_ranges) && data.sat_ranges.length) {
-                      const anal = analyzeSatRanges(data.sat_ranges);
-                      hasRare = !!anal?.hasRareSats;
-                      rarities = anal?.rarities;
-                    }
-                    results.push({ txid: u.txid, vout: u.vout, hasRareSats: hasRare, rarities });
-                  } catch {
-                    results.push({ txid: u.txid, vout: u.vout, hasRareSats: false });
-                  }
-                }
+                // Magic Eden is mainnet-only; no rare sats on testnet
+                respond({ result: [] });
+                break;
               }
-              respond({ result: results });
+
+              const all: Array<{ txid: string; vout: number; hasRareSats: boolean; rareCategories?: string[] }> = [];
+              let offset: string | undefined = undefined;
+
+              while (true) {
+                const url = new URL('https://api-mainnet.magiceden.dev/v2/ord/btc/raresats/wallet/utxos');
+                url.searchParams.set('walletAddress', addr);
+                url.searchParams.set('listed', 'false');
+                url.searchParams.set('limit', '100');
+                if (offset) url.searchParams.set('offset', offset);
+
+                const res = await fetch(url.toString(), { headers: { accept: 'application/json' } });
+                if (!res.ok) throw new Error(`Magic Eden raresats error: ${res.status}`);
+                const data: any = await res.json();
+                const utxos: any[] = data.utxos || data.data || [];
+                for (const u of utxos) {
+                  // Normalize to the wallet's UTXO key shape
+                  all.push({
+                    txid: u.txid || u.txId,
+                    vout: typeof u.vout === 'number' ? u.vout : (u.outputIndex ?? 0),
+                    hasRareSats: true,
+                    rareCategories: Array.isArray(u.types) ? u.types : (Array.isArray(u.categories) ? u.categories : [])
+                  });
+                }
+
+                offset = (data.nextOffset as string) || undefined;
+                if (!offset) break;
+              }
+
+              respond({ result: all });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getRareSats failed' } });
             }

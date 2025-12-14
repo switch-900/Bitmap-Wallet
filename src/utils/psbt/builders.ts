@@ -2,6 +2,7 @@ import * as bitcoin from 'bitcoinjs-lib';
 import { fetchUtxosByNetwork, fetchOrdinals } from '../api';
 import { buildPsbt } from './core';
 import { NetworkName, SpendOutput, detectNetworkFromAddress } from './types';
+import { checkUtxoForAssets } from '../utxoFilter';
 
 // Build a simple self-send PSBT: send `amountSats` back to `address` at `feerate` sats/vB.
 export async function buildSelfSendPsbt(
@@ -14,21 +15,26 @@ export async function buildSelfSendPsbt(
   const inferred: NetworkName = detectNetworkFromAddress(address);
   const netName: NetworkName = inferred || network;
   const utxos = await fetchUtxosByNetwork(address, netName);
-  // Filter inscription-bearing UTXOs conservatively (first up to 30)
+  // Filter ALL asset-bearing UTXOs: inscriptions, runes, alkanes, rare sats
   const spendables: Array<{ txid: string; vout: number; value: number }> = [];
   const LIMIT = 30;
   for (const u of utxos.slice(0, LIMIT)) {
-    const outpoint = `${u.txid}:${u.vout}`;
-    let hasInscription = false;
+    let hasAssets = false;
     try {
       if (netName === 'mainnet') {
-        const ord = await fetchOrdinals(outpoint);
-        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
-          hasInscription = true;
+        // Use comprehensive asset detection (inscriptions, runes, alkanes, rare sats)
+        const analysis = await checkUtxoForAssets(u.txid, u.vout, u.value);
+        if (analysis && (
+          analysis.hasInscriptions ||
+          analysis.hasRunes ||
+          analysis.hasAlkanes ||
+          analysis.hasRareSats
+        )) {
+          hasAssets = true;
         }
       }
     } catch {}
-    if (!hasInscription) {
+    if (!hasAssets) {
       spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
     }
   }
@@ -93,19 +99,26 @@ export async function buildSendPsbt(
   const inferred: NetworkName = detectNetworkFromAddress(changeAddress) || network;
   const netName: NetworkName = inferred;
   const utxos = await fetchUtxosByNetwork(changeAddress, netName);
+  // Filter ALL asset-bearing UTXOs: inscriptions, runes, alkanes, rare sats
   const spendables: Array<{ txid: string; vout: number; value: number }> = [];
   const LIMIT = 30;
   for (const u of utxos.slice(0, LIMIT)) {
-    let hasInscription = false;
+    let hasAssets = false;
     try {
       if (netName === 'mainnet') {
-        const ord = await fetchOrdinals(`${u.txid}:${u.vout}`);
-        if (ord && ((Array.isArray(ord) && ord.length) || (ord?.inscriptions && ord.inscriptions.length))) {
-          hasInscription = true;
+        // Use comprehensive asset detection (inscriptions, runes, alkanes, rare sats)
+        const analysis = await checkUtxoForAssets(u.txid, u.vout, u.value);
+        if (analysis && (
+          analysis.hasInscriptions ||
+          analysis.hasRunes ||
+          analysis.hasAlkanes ||
+          analysis.hasRareSats
+        )) {
+          hasAssets = true;
         }
       }
     } catch {}
-    if (!hasInscription) spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+    if (!hasAssets) spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
   }
   if (!spendables.length) throw new Error('No spendable UTXOs');
 

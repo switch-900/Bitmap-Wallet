@@ -30,6 +30,7 @@
     <button id="btn-pubkey" class="btn-secondary">getPublicKey</button>
     <button id="btn-balance" class="btn-secondary">getBalance</button>
     <button id="btn-network" class="btn-secondary">getNetwork</button>
+    <button id="btn-fees" class="btn-secondary">getFeeRate (recommended)</button>
   <button id="btn-switch" class="btn-secondary">switchNetwork(toggle)</button>
     <button id="btn-disconnect" class="btn-secondary" title="Revoke this origin">disconnect</button>
     <label style="margin-left:auto; display:flex; gap:6px; align-items:center"><input id="opt-verbose" type="checkbox" /> verbose logs</label>
@@ -39,7 +40,8 @@
     <div class="kv">
       <div>Address:</div><div id="address">–</div>
       <div>Public Key (x-only):</div><div id="pubkey">–</div>
-      <div>Network:</div><div id="network">–</div>
+  <div>Network:</div><div id="network">–</div>
+  <div>Fees (sat/vB):</div><div id="fees">–</div>
       <div>Balance:</div><div id="balance">–</div>
     </div>
   </div>
@@ -214,6 +216,10 @@
         const btn = document.getElementById('btn-switch');
         if (btn) btn.textContent = `switchNetwork(${target})`;
       } catch {}
+      try {
+        const rec = await window.bitmapWallet.getFeeRate();
+        setKV('fees', JSON.stringify(rec));
+      } catch {}
     }
 
     document.getElementById('btn-connect').onclick = async () => {
@@ -230,6 +236,12 @@
     document.getElementById('btn-pubkey').onclick = async () => { try { const x = await timed('getPublicKey', () => window.bitmapWallet.getPublicKey(), 'out-psbt'); setKV('pubkey', x || ''); } catch (e) {} };
     document.getElementById('btn-balance').onclick = async () => { try { const b = await timed('getBalance', () => window.bitmapWallet.getBalance(), 'out-psbt'); setKV('balance', String(b ?? '')); } catch (e) {} };
     document.getElementById('btn-network').onclick = refreshBasics;
+    document.getElementById('btn-fees').onclick = async () => {
+      try {
+        const rec = await timed('getFeeRate', () => window.bitmapWallet.getFeeRate(), 'out-psbt');
+        setKV('fees', JSON.stringify(rec));
+      } catch (e) {}
+    };
     document.getElementById('btn-switch').onclick = async () => {
       try {
         const net = await window.bitmapWallet.getNetwork();

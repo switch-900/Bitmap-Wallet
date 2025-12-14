@@ -1,0 +1,137 @@
+/* InscriptionBuilder styles */
+
+.inscription-builder .card {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.inscription-builder .section {
+  margin-bottom: 20px;
+}
+
+.inscription-builder .label {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  margin-bottom: 8px;
+  display: block;
+}
+
+.inscription-builder .value {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.95);
+  margin-bottom: 8px;
+}
+
+.inscription-builder .mono {
+  font-family: 'Courier New', monospace;
+}
+
+.inscription-builder input[type="text"],
+.inscription-builder input[type="number"],
+.inscription-builder select,
+.inscription-builder textarea {
+  width: 100%;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 13px;
+  transition: border-color 0.2s;
+}
+
+.inscription-builder input:focus,
+.inscription-builder select:focus,
+.inscription-builder textarea:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+.inscription-builder input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.inscription-builder textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+
+.inscription-builder button {
+  padding: 10px 20px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.inscription-builder button:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.inscription-builder button.selected {
+  background: rgba(74, 144, 226, 0.3);
+  border-color: rgba(74, 144, 226, 0.6);
+}
+
+.inscription-builder button.primary {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-weight: 600;
+}
+
+.inscription-builder button.primary:hover {
+  background: linear-gradient(135deg, #5568d3 0%, #6a3f8f 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+}
+
+.inscription-builder .row {
+  display: flex;
+  gap: 12px;
+}
+
+.inscription-builder .mt-16 {
+  margin-top: 16px;
+}
+
+.inscription-builder .badge {
+  display: inline-block;
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.inscription-builder table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.inscription-builder table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.inscription-builder table tr:last-child td {
+  border-bottom: none;
+}
+
+.inscription-builder pre {
+  background: rgba(0, 0, 0, 0.3);
+  padding: 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}

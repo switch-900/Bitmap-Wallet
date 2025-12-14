@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>btcapi - Function Tester</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 40px 20px;
+        }
+        .container {
+            max-width: 1000px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 28px;
+            margin-bottom: 10px;
+        }
+        .header p {
+            opacity: 0.9;
+            font-size: 14px;
+        }
+        .content {
+            padding: 30px;
+        }
+        .function-selector {
+            margin-bottom: 25px;
+        }
+        label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #333;
+        }
+        select, input, textarea {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            font-family: inherit;
+            transition: border-color 0.3s;
+        }
+        select:focus, input:focus, textarea:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        textarea {
+            font-family: 'Monaco', 'Courier New', monospace;
+            resize: vertical;
+            min-height: 80px;
+        }
+        .params-section {
+            margin: 25px 0;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            display: none;
+        }
+        .params-section.active {
+            display: block;
+        }
+        .param-group {
+            margin-bottom: 15px;
+        }
+        .param-group:last-child {
+            margin-bottom: 0;
+        }
+        .param-group label {
+            font-size: 13px;
+            color: #666;
+        }
+        button {
+            width: 100%;
+            padding: 14px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(102, 126, 234, 0.4);
+        }
+        button:active {
+            transform: translateY(0);
+        }
+        .results-section {
+            margin-top: 30px;
+            display: none;
+        }
+        .results-section.active {
+            display: block;
+        }
+        .result-box {
+            background: #f8f9fa;
+            border-radius: 8px;
+            padding: 20px;
+            margin-bottom: 15px;
+        }
+        .result-box h3 {
+            font-size: 14px;
+            color: #666;
+            margin-bottom: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .result-content {
+            background: #fff;
+            padding: 15px;
+            border-radius: 6px;
+            border-left: 4px solid #667eea;
+            font-family: 'Monaco', 'Courier New', monospace;
+            font-size: 12px;
+            white-space: pre-wrap;
+            word-break: break-all;
+            max-height: 400px;
+            overflow-y: auto;
+        }
+        .result-content.error {
+            border-left-color: #f44336;
+            color: #d32f2f;
+            background: #ffebee;
+        }
+        .result-content.success {
+            border-left-color: #4caf50;
+        }
+        .warning {
+            background: #fff3cd;
+            border: 1px solid #ffc107;
+            color: #856404;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .warning strong {
+            display: block;
+            margin-bottom: 5px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🧪 btcapi - Function Tester</h1>
+            <p>Bitcoin & Ordinals API - Test any function with custom parameters</p>
+        </div>
+        
+        <div class="content">
+            <div id="walletWarning" class="warning" style="display: none;">
+                <strong>⚠️ Bitmap Wallet Not Detected</strong>
+                Please install the Bitmap Wallet extension to use these APIs.
+            </div>
+
+            <div class="function-selector">
+                <label>Select Function to Test:</label>
+                <select id="functionSelect" onchange="updateParams()">
+                    <option value="">-- Choose a function --</option>
+                    <optgroup label="Bitcoin APIs">
+                        <option value="getAddressUtxos">getAddressUtxos(address, network)</option>
+                        <option value="getTransaction">getTransaction(txid)</option>
+                        <option value="getTransactionHex">getTransactionHex(txid)</option>
+                        <option value="getBlock">getBlock(blockHash)</option>
+                        <option value="getBlockWithTxs">getBlockWithTxs(blockNumber) 🆕</option>
+                        <option value="getBlockAtHeight">getBlockAtHeight(height)</option>
+                        <option value="getFeeRates">getFeeRates()</option>
+                        <option value="broadcastTransaction">broadcastTransaction(rawTx)</option>
+                        <option value="subscribeToBlocks">subscribeToBlocks(callback) 🆕</option>
+                    </optgroup>
+                    <optgroup label="Ordinals APIs">
+                        <option value="getOrdinals">getOrdinals(outpoint)</option>
+                        <option value="getInscription">getInscription(inscriptionId)</option>
+                        <option value="getSat">getSat(satNumber)</option>
+                    </optgroup>
+                    <optgroup label="Utility">
+                        <option value="getVersion">getVersion()</option>
+                        <option value="clearCache">clearCache()</option>
+                    </optgroup>
+                </select>
+            </div>
+
+            <!-- Parameter sections for each function -->
+            <div id="params-getAddressUtxos" class="params-section">
+                <div class="param-group">
+                    <label>Address:</label>
+                    <input type="text" id="param-address" placeholder="bc1q..." value="bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh">
+                </div>
+                <div class="param-group">
+                    <label>Network:</label>
+                    <select id="param-network">
+                        <option value="mainnet">Mainnet</option>
+                        <option value="testnet">Testnet</option>
+                    </select>
+                </div>
+            </div>
+
+            <div id="params-getTransaction" class="params-section">
+                <div class="param-group">
+                    <label>Transaction ID:</label>
+                    <input type="text" id="param-txid" placeholder="Transaction ID">
+                </div>
+            </div>
+
+            <div id="params-getTransactionHex" class="params-section">
+                <div class="param-group">
+                    <label>Transaction ID:</label>
+                    <input type="text" id="param-txid-hex" placeholder="Transaction ID">
+                </div>
+            </div>
+
+            <div id="params-getBlock" class="params-section">
+                <div class="param-group">
+                    <label>Block Hash:</label>
+                    <input type="text" id="param-blockhash" placeholder="Block hash">
+                </div>
+            </div>
+
+            <div id="params-getBlockWithTxs" class="params-section">
+                <div class="param-group">
+                    <label>Block Number/Height:</label>
+                    <input type="number" id="param-blocknumber" placeholder="e.g., 870000" value="870000">
+                </div>
+            </div>
+
+            <div id="params-getBlockAtHeight" class="params-section">
+                <div class="param-group">
+                    <label>Block Height:</label>
+                    <input type="number" id="param-height" placeholder="e.g., 800000">
+                </div>
+            </div>
+
+            <div id="params-subscribeToBlocks" class="params-section">
+                <div class="param-group">
+                    <label>Network:</label>
+                    <select id="param-subscribe-network">
+                        <option value="mainnet">Mainnet</option>
+                        <option value="testnet">Testnet</option>
+                    </select>
+                </div>
+                <div class="param-group">
+                    <p style="color: #666; font-size: 13px; margin-top: 10px;">
+                        ℹ️ This will start listening for real-time block updates. 
+                        New blocks will appear in the results section as they arrive.
+                        Click "Stop Subscription" to unsubscribe.
+                    </p>
+                </div>
+            </div>
+
+            <div id="params-getBlockAtHeight" class="params-section">
+                <div class="param-group">
+                    <label>Block Height:</label>
+                    <input type="number" id="param-height" placeholder="e.g., 800000">
+                </div>
+            </div>
+
+            <div id="params-getOrdinals" class="params-section">
+                <div class="param-group">
+                    <label>Outpoint (txid:vout):</label>
+                    <input type="text" id="param-outpoint" placeholder="txid:vout">
+                </div>
+            </div>
+
+            <div id="params-getInscription" class="params-section">
+                <div class="param-group">
+                    <label>Inscription ID:</label>
+                    <input type="text" id="param-inscription" placeholder="Inscription ID">
+                </div>
+            </div>
+
+            <div id="params-getSat" class="params-section">
+                <div class="param-group">
+                    <label>Satoshi Number:</label>
+                    <input type="number" id="param-sat" placeholder="e.g., 1000000000000000">
+                </div>
+            </div>
+
+            <div id="params-broadcastTransaction" class="params-section">
+                <div class="param-group">
+                    <label>Raw Transaction (Hex):</label>
+                    <textarea id="param-rawtx" placeholder="Enter raw transaction hex"></textarea>
+                </div>
+            </div>
+
+            <button onclick="executeFunction()" id="executeBtn" style="display: none;">
+                ▶️ Execute Function
+            </button>
+
+            <button onclick="stopSubscription()" id="stopBtn" style="display: none; background: linear-gradient(135deg, #f44336 0%, #e91e63 100%);">
+                ⏹️ Stop Subscription
+            </button>
+
+            <div id="results" class="results-section">
+                <div class="result-box">
+                    <h3>📤 Request</h3>
+                    <div id="request" class="result-content"></div>
+                </div>
+                <div class="result-box">
+                    <h3>📥 Response</h3>
+                    <div id="response" class="result-content"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Global subscription handler
+        let unsubscribeFunction = null;
+        let blockUpdateCount = 0;
+
+        // Check if Bitmap Wallet is installed
+        window.addEventListener('load', () => {
+            if (!window.btcapi) {
+                document.getElementById('walletWarning').style.display = 'block';
+            }
+        });
+
+        function updateParams() {
+            const select = document.getElementById('functionSelect');
+            const selectedFunction = select.value;
+            
+            // Hide all param sections
+            document.querySelectorAll('.params-section').forEach(section => {
+                section.classList.remove('active');
+            });
+            
+            // Hide execute button and results
+            document.getElementById('executeBtn').style.display = 'none';
+            document.getElementById('stopBtn').style.display = 'none';
+            document.getElementById('results').classList.remove('active');
+            
+            if (selectedFunction) {
+                // Show relevant param section
+                const paramSection = document.getElementById(`params-${selectedFunction}`);
+                if (paramSection) {
+                    paramSection.classList.add('active');
+                }
+                
+                // Show execute button
+                document.getElementById('executeBtn').style.display = 'block';
+            }
+        }
+
+        function stopSubscription() {
+            if (unsubscribeFunction) {
+                unsubscribeFunction();
+                unsubscribeFunction = null;
+                document.getElementById('stopBtn').style.display = 'none';
+                
+                // Add unsubscribe message to results
+                const resultsDiv = document.getElementById('results');
+                const unsubMsg = document.createElement('div');
+                unsubMsg.className = 'result-box';
+                unsubMsg.innerHTML = `
+                    <h3>⏹️ Unsubscribed</h3>
+                    <div class="result-content">
+                        {
+                          "message": "Stopped listening for block updates",
+                          "totalBlocksReceived": ${blockUpdateCount},
+                          "timestamp": "${new Date().toISOString()}"
+                        }
+                    </div>
+                `;
+                resultsDiv.appendChild(unsubMsg);
+                blockUpdateCount = 0;
+            }
+        }
+
+        async function executeFunction() {
+            const select = document.getElementById('functionSelect');
+            const selectedFunction = select.value;
+            
+            if (!selectedFunction) {
+                alert('Please select a function to test');
+                return;
+            }
+
+            if (!window.btcapi) {
+                alert('Bitmap Wallet not detected. Please install the extension.');
+                return;
+            }
+
+            // Build request object
+            let params = {};
+            let args = [];
+            
+            try {
+                switch(selectedFunction) {
+                    case 'getAddressUtxos':
+                        args = [
+                            document.getElementById('param-address').value,
+                            document.getElementById('param-network').value
+                        ];
+                        params = { address: args[0], network: args[1] };
+                        break;
+                    case 'getTransaction':
+                        args = [document.getElementById('param-txid').value];
+                        params = { txid: args[0] };
+                        break;
+                    case 'getTransactionHex':
+                        args = [document.getElementById('param-txid-hex').value];
+                        params = { txid: args[0] };
+                        break;
+                    case 'getBlock':
+                        args = [document.getElementById('param-blockhash').value];
+                        params = { blockHash: args[0] };
+                        break;
+                    case 'getBlockWithTxs':
+                        args = [parseInt(document.getElementById('param-blocknumber').value)];
+                        params = { blockNumber: args[0] };
+                        break;
+                    case 'getBlockAtHeight':
+                        args = [parseInt(document.getElementById('param-height').value)];
+                        params = { height: args[0] };
+                        break;
+                    case 'getOrdinals':
+                        args = [document.getElementById('param-outpoint').value];
+                        params = { outpoint: args[0] };
+                        break;
+                    case 'getInscription':
+                        args = [document.getElementById('param-inscription').value];
+                        params = { inscriptionId: args[0] };
+                        break;
+                    case 'getSat':
+                        args = [parseInt(document.getElementById('param-sat').value)];
+                        params = { satNumber: args[0] };
+                        break;
+                    case 'broadcastTransaction':
+                        args = [document.getElementById('param-rawtx').value];
+                        params = { rawTx: args[0] };
+                        break;
+                    case 'subscribeToBlocks':
+                        // Special handling for subscription
+                        const network = document.getElementById('param-subscribe-network').value;
+                        params = { network };
+                        
+                        // Show request
+                        const subRequestDisplay = {
+                            function: `btcapi.subscribeToBlocks()`,
+                            parameters: params,
+                            timestamp: new Date().toISOString()
+                        };
+                        document.getElementById('request').textContent = JSON.stringify(subRequestDisplay, null, 2);
+                        document.getElementById('request').className = 'result-content';
+                        
+                        // Start subscription
+                        blockUpdateCount = 0;
+                        unsubscribeFunction = await window.btcapi.subscribeToBlocks((block) => {
+                            blockUpdateCount++;
+                            const resultsDiv = document.getElementById('results');
+                            const blockUpdate = document.createElement('div');
+                            blockUpdate.className = 'result-box';
+                            blockUpdate.innerHTML = `
+                                <h3>📦 Block Update #${blockUpdateCount}</h3>
+                                <div class="result-content success">
+${JSON.stringify({
+    height: block.height,
+    hash: block.id,
+    timestamp: new Date(block.timestamp * 1000).toISOString(),
+    txCount: block.tx_count,
+    size: block.size,
+    weight: block.weight,
+    receivedAt: new Date().toISOString()
+}, null, 2)}
+                                </div>
+                            `;
+                            resultsDiv.appendChild(blockUpdate);
+                            resultsDiv.scrollTop = resultsDiv.scrollHeight;
+                        }, network);
+                        
+                        // Show subscription active message
+                        const subResponseDisplay = {
+                            success: true,
+                            message: "Subscribed to block updates",
+                            network: network,
+                            info: "Waiting for new blocks...",
+                            timestamp: new Date().toISOString()
+                        };
+                        document.getElementById('response').textContent = JSON.stringify(subResponseDisplay, null, 2);
+                        document.getElementById('response').className = 'result-content success';
+                        
+                        // Show stop button
+                        document.getElementById('stopBtn').style.display = 'block';
+                        document.getElementById('results').classList.add('active');
+                        return; // Don't execute normal flow
+                    case 'getVersion':
+                    case 'getFeeRates':
+                    case 'clearCache':
+                        args = [];
+                        params = {};
+                        break;
+                }
+
+                // Show request
+                const requestDisplay = {
+                    function: `btcapi.${selectedFunction}()`,
+                    parameters: params,
+                    timestamp: new Date().toISOString()
+                };
+                document.getElementById('request').textContent = JSON.stringify(requestDisplay, null, 2);
+                document.getElementById('request').className = 'result-content';
+
+                // Execute function
+                const result = await window.btcapi[selectedFunction](...args);
+
+                // Show response
+                const responseDisplay = {
+                    success: true,
+                    data: result,
+                    timestamp: new Date().toISOString()
+                };
+                document.getElementById('response').textContent = JSON.stringify(responseDisplay, null, 2);
+                document.getElementById('response').className = 'result-content success';
+
+            } catch (error) {
+                // Show error response
+                const errorDisplay = {
+                    success: false,
+                    error: error.message,
+                    timestamp: new Date().toISOString()
+                };
+                document.getElementById('response').textContent = JSON.stringify(errorDisplay, null, 2);
+                document.getElementById('response').className = 'result-content error';
+            }
+
+            // Show results section
+            document.getElementById('results').classList.add('active');
+        }
+    </script>
+</body>
+</html>

@@ -4,12 +4,25 @@ import * as bip32 from 'bip32';
 import * as ecc from '@bitcoinerlab/secp256k1';
 import { filterSpendableUtxos } from '../utils/utxoFilter';
 import { fetchUtxos } from '../utils/api';
-import { primeAssetCacheForUtxos } from '../utils/assetDb';
+import { primeAssetCacheForUtxos, getOutpointFromDb } from '../utils/assetDb';
 import { resolveOutpointInscriptionIds, fetchInscriptionContent, parseBitmapOrParcelContent } from '../utils/inscriptions';
 import { storage } from '../utils/storage';
 import { getProfiles, getCurrentProfile, setCurrentProfile, WalletProfile } from '../utils/wallets';
 
 export default function WalletManager({ setAddress, address, setUtxoData, mnemonic: providedMnemonic, passphrase, onLock, accountIndex = 0, onProfileChange }: any) {
+  // Minimal dev logger (enable with localStorage.setItem('dev.logs','1'))
+  function devLog(...args: any[]) {
+    try {
+      const flag = (localStorage.getItem('dev.logs') || '').toLowerCase();
+      if (flag === '1' || flag === 'true' || flag === 'yes') {
+        // eslint-disable-next-line no-console
+        console.log('[WalletManager]', ...args);
+      }
+    } catch {
+      // eslint-disable-next-line no-console
+      console.log('[WalletManager]', ...args);
+    }
+  }
   const [mnemonic, setMnemonic] = useState('');
   const [seed, setSeed] = useState<Buffer | null>(null);
   const [spendableBalance, setSpendableBalance] = useState<number>(0);
@@ -40,16 +53,77 @@ export default function WalletManager({ setAddress, address, setUtxoData, mnemon
   const handleFetchUtxos = async () => {
     if (!address) return;
     const utxos = await fetchUtxos(address);
+    devLog('Fetched UTXOs', {
+      count: utxos?.length || 0,
+      sample: (utxos || []).slice(0, 5).map((u: any) => ({ outpoint: `${u.txid}:${u.vout}`, value: u.value, confirmed: !!u?.status?.confirmed }))
+    });
     // Filter and tag UTXOs using utxoFilter.js
     const filtered = await filterSpendableUtxos(utxos, () => {}) as { spendable: any[]; unsafe: any[] };
     const spendable = filtered.spendable || [];
     const unsafe = filtered.unsafe || [];
+    devLog('Filter results', {
+      spendable: spendable.length,
+      unsafe: unsafe.length,
+      spendableSample: spendable.slice(0, 5).map((u: any) => `${u.txid}:${u.vout}`),
+      unsafeSample: unsafe.slice(0, 5).map((u: any) => `${u.txid}:${u.vout}`)
+    });
     const spendableConfirmed = spendable.filter((u: any) => u?.status?.confirmed);
     const spendableUnconfirmed = spendable.filter((u: any) => !u?.status?.confirmed);
     // Sort: spendable first by value desc, then unsafe by value desc
-    const combined = [...spendable].sort((a, b) => (b.value||0) - (a.value||0))
+    let combined = [...spendable].sort((a, b) => (b.value||0) - (a.value||0))
       .concat([...unsafe].sort((a, b) => (b.value||0) - (a.value||0)));
+
+    // Hydrate inscriptions from local cache for any outpoints we know (e.g., immediately after a self-send)
+    try {
+      const enriched = await Promise.all((combined || []).map(async (u: any) => {
+        try {
+          const outpoint = `${u.txid}:${u.vout}`;
+          const cached = await getOutpointFromDb(outpoint);
+          if (cached && Array.isArray(cached.inscriptionIds) && cached.inscriptionIds.length) {
+            // Only attach if not already present; use normalized shape similar to ordinals.com
+            if (!u.inscriptions || !Array.isArray(u.inscriptions) || u.inscriptions.length === 0) {
+              return { ...u, inscriptions: [...cached.inscriptionIds] };
+            }
+          }
+        } catch {}
+        return u;
+      }));
+      combined = enriched;
+      const withInsc = combined.filter((u: any) => Array.isArray(u.inscriptions) && u.inscriptions.length);
+      if (withInsc.length) {
+        devLog('Hydrated inscriptions from local cache', withInsc.slice(0, 10).map((u: any) => ({ outpoint: `${u.txid}:${u.vout}`, ids: u.inscriptions })));
+      } else {
+        devLog('No local inscription hydration applied');
+      }
+    } catch {}
+
     setUtxoData(combined);
+    devLog('Final combined UTXOs set', { total: combined.length });
+
+    // Enrich with rare sats/provenance categories from background (mainnet only)
+    try {
+      const hasChrome = typeof chrome !== 'undefined' && !!(chrome as any)?.runtime?.sendMessage;
+      if (hasChrome && network === 'mainnet') {
+        const rareResp: any = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_REQUEST', method: 'getRareSats' }, (resp) => resolve(resp));
+        });
+        const rareList: Array<{ txid: string; vout: number; hasRareSats: boolean; rareCategories?: string[] }> = (rareResp?.result || []);
+        if (Array.isArray(rareList) && rareList.length) {
+          const rareMap = new Map<string, { hasRareSats: boolean; rareCategories?: string[] }>();
+          for (const r of rareList) rareMap.set(`${r.txid}:${r.vout}`, { hasRareSats: r.hasRareSats, rareCategories: r.rareCategories });
+          const enriched = combined.map((u: any) => {
+            const key = `${u.txid}:${u.vout}`;
+            const r = rareMap.get(key);
+            return r ? { ...u, ...r } : u;
+          });
+          setUtxoData(enriched);
+          devLog('Annotated rare sats from background', {
+            count: rareList.length,
+            examples: rareList.slice(0, 5).map(r => ({ key: `${r.txid}:${r.vout}`, cats: r.rareCategories || [], hasRare: r.hasRareSats }))
+          });
+        }
+      }
+    } catch { /* ignore annotation failures */ }
     const sBal = spendableConfirmed.reduce((sum: number, u: any) => sum + (u.value || 0), 0);
     const pBal = spendableUnconfirmed.reduce((sum: number, u: any) => sum + (u.value || 0), 0);
     const aBal = unsafe.reduce((sum: number, u: any) => sum + (u.value || 0), 0);
@@ -143,6 +217,16 @@ export default function WalletManager({ setAddress, address, setUtxoData, mnemon
   // Auto-fetch UTXOs and balance when address becomes available
   useEffect(() => {
     if (address) {
+      // Prime from background snapshot for instant UI when available
+      (async () => {
+        try {
+          const snap = await storage.get<any>('walletSnapshot');
+          if (snap && snap.address === address && Array.isArray(snap.utxos)) {
+            // Set directly; live fetch will refine shortly after
+            setUtxoData(snap.utxos);
+          }
+        } catch {}
+      })();
       handleFetchUtxos();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

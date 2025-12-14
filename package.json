@@ -8,13 +8,16 @@
         "start": "webpack serve --open --config webpack.config.js",
         "build:watch": "webpack --mode development --watch",
         "build": "webpack --mode production",
-        "package": "powershell.exe -NoProfile -NonInteractive -Command '$zip=\"release\\BitmapWallet.zip\"; Remove-Item -Recurse -Force release -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path release -Force | Out-Null; if (Test-Path $zip) { Remove-Item $zip -Force }; Compress-Archive -Path manifest.json,public,dist -DestinationPath $zip -Force; Write-Host \"Zipped to $zip\"'"
+        "package": "powershell.exe -NoProfile -NonInteractive -Command '$zip=\"release\\BitmapWallet.zip\"; Remove-Item -Recurse -Force release -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path release -Force | Out-Null; if (Test-Path $zip) { Remove-Item $zip -Force }; Compress-Archive -Path manifest.json,public,dist -DestinationPath $zip -Force; Write-Host \"Zipped to $zip\"'",
+        "test:raresats": "ts-node src/popup/RareSats/rareSats.test.ts",
+        "test:raresats:web": "cd src/popup/RareSats && python -m http.server 8000"
     },
     "dependencies": {
         "@bitcoinerlab/secp256k1": "^1.2.0",
         "bip32": "^3.0.2",
         "bip39": "^3.0.4",
         "bitcoinjs-lib": "^6.1.0",
+        "node-fetch": "^3.3.2",
         "process": "^0.11.10",
         "react": "^18.0.0",
         "react-dom": "^18.0.0",
