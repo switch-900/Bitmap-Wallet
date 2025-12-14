@@ -1,3 +1,6 @@
+⚠️ WARNING: NOT READY FOR PRODUCTION - TESTING ONLY
+DO NOT TRUST WITH REAL FUNDS. THIS IS EXPERIMENTAL SOFTWARE IN ACTIVE DEVELOPMENT. 
+
 # BitmapWallet
 
 A lightweight browser extension Bitcoin wallet for Taproot, Ordinals, Bitmaps, and more. No backend required—uses public APIs only.
