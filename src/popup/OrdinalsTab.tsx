@@ -78,7 +78,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
       <h3>Ordinals (Inscriptions)</h3>
       {/* Controls */}
       <div className="row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-        <select value={filter} onChange={(e) => setFilter(e.target.value as any)} style={{ padding: '6px 8px', borderRadius: 8 }}>
+        <select className="select" value={filter} onChange={(e) => setFilter(e.target.value as any)}>
           <option value="all">All types</option>
           <option value="image">Images</option>
           <option value="text">Text</option>
@@ -91,18 +91,18 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
           <option value="other">Other</option>
         </select>
         <input
-          type="search"
+          type="text"
           placeholder="Search inscriptions (id or text)"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          style={{ flex: 1, minWidth: 160, padding: '6px 8px', borderRadius: 8 }}
+          style={{ flex: 1, minWidth: 160 }}
         />
       </div>
 
       {utxosWithInscriptions.length === 0 ? (
         <div>No inscriptions found.</div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridAutoRows: '240px', gap: 8, alignItems: 'stretch', width: '100%' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, alignItems: 'stretch', width: '100%' }}>
           {utxosWithInscriptions.map((u) => {
             // Resolve ids as above for rendering
             const ids: string[] = [];
@@ -133,8 +133,8 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                 const ct = (data?.contentType || '').toLowerCase();
                 switch (filter) {
                   case 'image': return !ct || ct.startsWith('image/');
-                  case 'text': return ct.startsWith('text/') && ct !== 'text/html';
-                  case 'html': return ct === 'text/html';
+                  case 'text': return ct.startsWith('text/') && !ct.startsWith('text/html');
+                  case 'html': return ct.startsWith('text/html');
                   case 'video': return ct.startsWith('video/');
                   case 'audio': return ct.startsWith('audio/');
                   case 'model': return ct.startsWith('model/');
@@ -186,7 +186,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                   onClick={() => setExpandedId(isExpanded ? null : id)}
                   style={{
                     width: '100%',
-                    minHeight: 220,
+                    aspectRatio: '1 / 1',
                     overflow: 'hidden',
                     display: 'flex',
                     flexDirection: 'column',
@@ -230,7 +230,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                         );
                       }
                       // HTML: embed via iframe to ordinals.com when possible
-                      if (ct === 'text/html') {
+                      if (ct.startsWith('text/html')) {
                         const src = `https://ordinals.com/content/${id}`;
                         return (
                           <iframe
