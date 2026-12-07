@@ -11,7 +11,7 @@ import { checkUtxoForAssets } from '../utils/utxoFilter';
 import PsbtSummary from './PsbtSummary';
 import PsbtFriendlyView from './PsbtFriendlyView';
 import { getTxExplorerUrl } from '../utils/api';
-import { signPsbtHd, walletStore, validateSpend, resolveSigningAddress, signMessageForRecord, type WalletState } from '../wallet';
+import { signPsbtHd, walletStore, validateSpend, resolveSigningAddress, signMessageForRecord, createAssetProof, type WalletState } from '../wallet';
 
 /** Account index of the active profile (same rule the background script uses). */
 async function getActiveAccountIndex(): Promise<number> {
@@ -21,15 +21,42 @@ async function getActiveAccountIndex(): Promise<number> {
   return profile?.accountIndex ?? 0;
 }
 
+/**
+ * Inscription preview for the approval screen. Images load from the same
+ * ordinals.com content URL the wallet's Ordinals tab already uses; anything
+ * else (or a failed load) shows a neutral placeholder.
+ */
+function InscriptionThumb({ inscriptionId, contentType }: { inscriptionId: string; contentType?: string }) {
+  const [failed, setFailed] = useState(false);
+  const ct = String(contentType || '').toLowerCase();
+  const isImage = ct.startsWith('image/') && !ct.includes('svg') && /^[0-9a-f]{64}i\d+$/.test(inscriptionId);
+  const box: React.CSSProperties = {
+    width: 56, height: 56, borderRadius: 8, flexShrink: 0, background: 'var(--bg-elev)',
+    border: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+    fontSize: 10, color: 'var(--muted)', overflow: 'hidden',
+  };
+  if (!isImage || failed) return <div style={box}>{ct ? ct.split('/')[0] : 'asset'}</div>;
+  return (
+    <div style={box}>
+      <img
+        src={`https://ordinals.com/content/${inscriptionId}`}
+        alt="Inscription preview"
+        onError={() => setFailed(true)}
+        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', imageRendering: 'pixelated' }}
+      />
+    </div>
+  );
+}
+
 /** Who is asking, and which address (with its derivation path) will sign. */
-function SignerDetails({ origin, address, derivationPath }: { origin: string; address?: string; derivationPath?: string }) {
+function SignerDetails({ origin, address, derivationPath, addressLabel = 'Signing address' }: { origin: string; address?: string; derivationPath?: string; addressLabel?: string }) {
   const row: React.CSSProperties = { display: 'flex', gap: 8, fontSize: 11, marginTop: 4 };
   const label: React.CSSProperties = { color: 'var(--muted)', minWidth: 96, flexShrink: 0 };
   const value: React.CSSProperties = { overflowWrap: 'anywhere' };
   return (
     <div style={{ marginTop: 8 }}>
       <div style={row}><span style={label}>Requested by</span><code className="mono" style={value}>{origin}</code></div>
-      <div style={row}><span style={label}>Signing address</span><code className="mono" style={value}>{address || 'unknown'}</code></div>
+      <div style={row}><span style={label}>{addressLabel}</span><code className="mono" style={value}>{address || 'unknown'}</code></div>
       <div style={row}><span style={label}>Derivation path</span><code className="mono" style={value}>{derivationPath || 'unknown'}</code></div>
     </div>
   );
@@ -654,6 +681,34 @@ export default function Approve() {
         } finally { seed.fill(0); }
       }
 
+      if (method === 'proveAsset') {
+        if (!mnemonic) { setLocked(true); setError('Unlock required.'); return; }
+        const settings = (await storage.get<any>('settings')) || {};
+        const seed = passphrase
+          ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
+          : await mnemonicToSeed(mnemonic);
+        try {
+          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+          let ws: WalletState | null = null;
+          try { ws = await walletStore.load(netName, await getActiveAccountIndex()); } catch {}
+          // Look the inscription up again and rebuild the message from the request's
+          // origin, so what is signed never depends on text supplied in params.
+          const proof = createAssetProof(
+            seed,
+            ws,
+            { origin: req!.origin, inscriptionId: params?.inscriptionId, challenge: params?.challenge, issued: params?.issued },
+            netName
+          );
+          // The screen showed params.message and params.address; sign nothing else.
+          if (proof.message !== params?.message || proof.address !== params?.address) {
+            throw new Error('The inscription moved while this request was open. Ask the app to try again.');
+          }
+          chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: proof });
+          window.close();
+          return;
+        } finally { seed.fill(0); }
+      }
+
       // other methods that don't need secret simply approve
 
       // Default: approve boolean
@@ -751,7 +806,7 @@ export default function Approve() {
           </div>
         </div>
       )}
-      {params && method !== 'connect' && method !== 'signPsbt' && method !== 'signAndPushPsbt' && method !== 'signPsbts' && method !== 'signMessage' && (
+      {params && method !== 'connect' && method !== 'signPsbt' && method !== 'signAndPushPsbt' && method !== 'signPsbts' && method !== 'signMessage' && method !== 'proveAsset' && (
         <RawParamsToggle params={params} />
       )}
 
@@ -768,6 +823,32 @@ export default function Approve() {
           <SignerDetails origin={origin} address={params?.address} derivationPath={params?.derivationPath} />
           <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
             This is a plain text signature (BIP-322) — it does <strong>not</strong> authorize any transaction or transfer of funds.
+          </div>
+        </div>
+      )}
+
+      {/* Asset proof: which inscription, which address signs, and the exact text */}
+      {method === 'proveAsset' && params && (
+        <div className="message-sign-card">
+          <div className="message-sign-label">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+              <path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/>
+            </svg>
+            Prove you hold this inscription
+          </div>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 8 }}>
+            <InscriptionThumb inscriptionId={String(params.inscriptionId || '')} contentType={params.contentType} />
+            <div style={{ minWidth: 0, fontSize: 11 }}>
+              <div style={{ color: 'var(--muted)' }}>Inscription</div>
+              <code className="mono" style={{ overflowWrap: 'anywhere' }}>{String(params.inscriptionId || '')}</code>
+              {params.contentType && <div style={{ color: 'var(--muted)', marginTop: 2 }}>{String(params.contentType)}</div>}
+            </div>
+          </div>
+          <SignerDetails origin={origin} address={params.address} derivationPath={params.derivationPath} addressLabel="Holding address" />
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>Message to be signed:</div>
+          <pre className="mono message-sign-content">{String(params.message || '')}</pre>
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
+            This tells <strong>{origin}</strong> that you control this inscription and the address holding it. It does <strong>not</strong> authorize any transaction or transfer.
           </div>
         </div>
       )}
@@ -1073,7 +1154,7 @@ export default function Approve() {
         )}
 
       {/* Compact unlock section */}
-      {((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage') && (!mnemonic)) || (method === 'connect' && locked) ? (
+      {((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage' || method === 'proveAsset') && (!mnemonic)) || (method === 'connect' && locked) ? (
         <div style={{ 
           padding: '10px 12px',
           background: 'var(--bg-elev)',
@@ -1128,7 +1209,7 @@ export default function Approve() {
           className="btn-primary"
           onClick={handleApprove}
           disabled={
-            ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage') && !mnemonic) ||
+            ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts' || method === 'signMessage' || method === 'proveAsset') && !mnemonic) ||
             (method === 'signPsbt' && !!psbtInfo && psbtInfo.totalOut === 0) ||
             ((method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo?.hasAssetRisk && !(psbtInfo as any).isInscriptionPattern)
           }

@@ -35,7 +35,7 @@ const ALLOWED_METHODS = new Set([
   'ping', 'connect', 'disconnect', 'requestAccounts', 'getAccounts',
   'getAddress', 'getPublicKey', 'getBalance', 'getNetwork',
   'getPaymentAddress', 'getOrdinalsAddress', 'getNewAddress',
-  'signMessage', 'signPsbt', 'signAndPushPsbt', 'signPsbts',
+  'signMessage', 'proveAsset', 'signPsbt', 'signAndPushPsbt', 'signPsbts',
   'pushPsbt', 'pushTx', 'getFeeRate', 'getInscriptions',
   'getBitmaps', 'getRunes', 'getUtxos', 'getSpendableUtxos',
   'switchNetwork', 'switchAccount', 'summarizePsbt',

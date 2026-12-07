@@ -5,7 +5,7 @@
  * - Address: getAddress(), getPublicKey()
  * - Balance: getBalance(), getUtxos(), getSpendableUtxos()
  * - Network: getNetwork(), switchNetwork()
- * - Signing: signMessage(), signPsbt(), signPsbts()
+ * - Signing: signMessage(), proveAsset(), signPsbt(), signPsbts()
  * - Broadcasting: pushPsbt(), pushTx()
  * - Inscriptions: getInscriptions(), detectBitmaps()
  * - Runes: getRunes()
@@ -114,6 +114,8 @@ export class BitmapWalletProvider extends BaseWalletProvider {
         return await this.getInscriptions(params || {});
       case 'signMessage':
         return await this.signMessage(params, params?.options);
+      case 'proveAsset':
+        return await this.proveAsset(params);
       case 'signPsbt':
         return await this.signPsbt(params?.psbt || params);
       case 'signPsbts':
@@ -279,6 +281,15 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     // The result is always a BIP-322 simple signature (base64).
     if (this.walletInstance?.signMessage) return await this.walletInstance.signMessage(msgOrOpts, options);
     throw new Error('signMessage not available');
+  }
+
+  /**
+   * Prove control of an inscription. Returns
+   * { inscriptionId, outpoint, address, scheme, message, signature }.
+   */
+  async proveAsset({ inscriptionId, challenge } = {}) {
+    if (this.walletInstance?.proveAsset) return await this.walletInstance.proveAsset({ inscriptionId, challenge });
+    throw new Error('proveAsset not available');
   }
 
   _isHexString(s) {

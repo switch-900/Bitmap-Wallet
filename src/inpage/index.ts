@@ -233,6 +233,25 @@ class BitmapWalletProvider {
     if (type !== undefined) params.type = type;
     return this.request({ method: 'signMessage', params });
   }
+  /**
+   * Prove control of an inscription this wallet holds. The wallet builds the
+   * message (origin, inscription, challenge, timestamp) and signs it with the
+   * key of the address that currently holds the inscription.
+   * `challenge`: 8-128 printable ASCII characters, chosen by the app (use a fresh random value).
+   */
+  proveAsset(args: { inscriptionId: string; challenge: string }): Promise<{
+    inscriptionId: string;
+    outpoint: string;
+    address: string;
+    scheme: string;
+    message: string;
+    signature: string;
+  }> {
+    return this.request({
+      method: 'proveAsset',
+      params: { inscriptionId: args?.inscriptionId, challenge: args?.challenge },
+    });
+  }
   // Sign a PSBT (accepts both hex and base64, returns same format as input)
   signPsbt(psbtHexOrBase64: string): Promise<string> { return this.request({ method: 'signPsbt', params: { psbt: psbtHexOrBase64 } }); }
   // One-shot: sign, finalize, and broadcast in a single approval (accepts both hex and base64)

@@ -19,6 +19,7 @@ import {
   resolveSigningAddress,
   normalizeSignatureType,
   getPublicKeyForAddress,
+  prepareAssetProof,
   type WalletState,
 } from './wallet';
 
@@ -770,6 +771,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             try {
               const sig = await awaitDecision<string>(rid);
               respond({ result: sig });
+            } catch (e: any) {
+              respond({ error: { code: 4001, message: e?.message || 'User rejected' } });
+            }
+            break;
+          }
+          case 'proveAsset': {
+            // Prove control of an inscription: sign a wallet-built message with the
+            // key of whichever derived address currently holds it.
+            const originPA2 = getOriginFromSender(sender);
+            const approvedPA2 = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedPA2[originPA2]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            let prepared;
+            try {
+              // Cached HD state only: no network lookups. Fails here, before any
+              // approval window, if the params are malformed or the asset is not held.
+              prepared = prepareAssetProof(await loadHdState(), {
+                origin: originPA2,
+                inscriptionId: params?.inscriptionId,
+                challenge: params?.challenge,
+                issued: new Date().toISOString(),
+              });
+            } catch (e: any) {
+              respond({ error: { code: e?.code ?? -32000, message: e?.message || 'proveAsset failed' } });
+              break;
+            }
+            const ridPA2 = createRequest(originPA2, 'proveAsset', prepared);
+            openApprovalWindow(ridPA2);
+            try {
+              const proof = await awaitDecision<any>(ridPA2);
+              respond({ result: proof });
             } catch (e: any) {
               respond({ error: { code: 4001, message: e?.message || 'User rejected' } });
             }
