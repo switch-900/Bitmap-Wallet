@@ -16,8 +16,7 @@ function devLog(...args: any[]) {
       console.log('[inscriptions]', ...args);
     }
   } catch {
-    // eslint-disable-next-line no-console
-    console.log('[inscriptions]', ...args);
+    // Silently ignore when localStorage is unavailable (production extension context)
   }
 }
 

@@ -21,5 +21,13 @@ Thumbs.db
 coverage/
 
 # Local secrets (never commit)
-Teat wallt dets.txt
+.env
+.env.*
+
+# Local test / scratch files
+errors*.txt
+*wallet*test*.txt
+memonic.txt
+
+
 

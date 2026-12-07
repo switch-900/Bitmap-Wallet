@@ -1,16 +1,22 @@
 {
     "name": "bitmapwallet",
-    "version": "0.1.0",
+    "version": "0.1.2",
     "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
-    "main": "src/index.ts",
-    "sideEffects": true,
+    "license": "MIT",
+    "sideEffects": [
+        "src/utils/ecc.ts"
+    ],
     "scripts": {
         "start": "webpack serve --open --config webpack.config.js",
         "build:watch": "webpack --mode development --watch",
         "build": "webpack --mode production",
-        "package": "powershell.exe -NoProfile -NonInteractive -Command '$zip=\"release\\BitmapWallet.zip\"; Remove-Item -Recurse -Force release -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path release -Force | Out-Null; if (Test-Path $zip) { Remove-Item $zip -Force }; Compress-Archive -Path manifest.json,public,dist -DestinationPath $zip -Force; Write-Host \"Zipped to $zip\"'",
-        "test:raresats": "ts-node src/popup/RareSats/rareSats.test.ts",
-        "test:raresats:web": "cd src/popup/RareSats && python -m http.server 8000"
+        "build:ci": "webpack --mode production --stats=errors-warnings",
+        "lint": "eslint src",
+        "lint:fix": "eslint src --fix",
+        "test": "jest",
+        "test:watch": "jest --watch",
+        "test:coverage": "jest --coverage",
+        "package": "powershell.exe -NoProfile -NonInteractive -Command '$zip=\"release\\BitmapWallet.zip\"; Remove-Item -Recurse -Force release -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Path release -Force | Out-Null; if (Test-Path $zip) { Remove-Item $zip -Force }; Compress-Archive -Path manifest.json,public,dist -DestinationPath $zip -Force; Write-Host \"Zipped to $zip\"'"
     },
     "dependencies": {
         "@bitcoinerlab/secp256k1": "^1.2.0",
@@ -25,13 +31,23 @@
     },
     "devDependencies": {
         "@types/chrome": "^0.1.27",
-        "@types/react": "^19.2.2",
-        "@types/react-dom": "^19.2.2",
+        "@types/jest": "^30.0.0",
+        "@types/react": "^18.2.0",
+        "@types/react-dom": "^18.2.0",
+        "@typescript-eslint/eslint-plugin": "^8.58.0",
+        "@typescript-eslint/parser": "^8.58.0",
+        "eslint": "^10.1.0",
+        "eslint-plugin-react-hooks": "^7.0.1",
+        "jest": "^30.2.0",
         "terser-webpack-plugin": "^5.3.14",
+        "ts-jest": "^29.4.6",
         "ts-loader": "^9.0.0",
         "typescript": "^5.0.0",
         "webpack": "^5.0.0",
         "webpack-cli": "^6.0.1",
         "webpack-dev-server": "^5.2.2"
+    },
+    "overrides": {
+        "serialize-javascript": "^7.0.3"
     }
 }

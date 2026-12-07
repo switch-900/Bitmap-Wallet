@@ -1,15 +1,5 @@
 /// <reference types="chrome" />
 // Content script: injects the inpage provider and bridges messages between the page and the extension.
-console.log('🔌 BitmapWallet content: starting inject');
-
-// Track extension lifecycle
-let extensionActive = true;
-
-// Monitor for extension reload/disable
-chrome.runtime.onMessage.addListener(() => {
-  // If we can still receive messages, extension is active
-  extensionActive = true;
-});
 
 (function inject() {
   try {
@@ -20,7 +10,6 @@ chrome.runtime.onMessage.addListener(() => {
     walletScript.async = false;
     (document.head || document.documentElement).appendChild(walletScript);
     walletScript.onload = () => walletScript.remove();
-    console.log('🔌 BitmapWallet content: injected inpage provider', walletUrl);
     
     // Inject btcapi bridge
     const btcapiUrl = chrome.runtime.getURL('dist/btcapi.js');
@@ -29,7 +18,6 @@ chrome.runtime.onMessage.addListener(() => {
     btcapiScript.async = false;
     (document.head || document.documentElement).appendChild(btcapiScript);
     btcapiScript.onload = () => btcapiScript.remove();
-    console.log('🔌 BitmapWallet content: injected btcapi bridge', btcapiUrl);
   } catch (e) {
     console.error('❌ BitmapWallet content: injection failed', e);
   }
@@ -39,6 +27,43 @@ chrome.runtime.onMessage.addListener(() => {
 const PAGE_REQ = 'BITMAP_WALLET_REQUEST';
 const PAGE_RES = 'BITMAP_WALLET_RESPONSE';
 const PAGE_EVT = 'BITMAP_WALLET_EVENT';
+
+// ── Method allowlist (P1 security hardening) ──
+// Only forward known wallet RPC methods to the background.
+// Unknown methods are rejected at the content script boundary.
+const ALLOWED_METHODS = new Set([
+  'ping', 'connect', 'disconnect', 'requestAccounts', 'getAccounts',
+  'getAddress', 'getPublicKey', 'getBalance', 'getNetwork',
+  'getPaymentAddress', 'getOrdinalsAddress', 'getNewAddress',
+  'signMessage', 'signPsbt', 'signAndPushPsbt', 'signPsbts',
+  'pushPsbt', 'pushTx', 'getFeeRate', 'getInscriptions',
+  'getBitmaps', 'getRunes', 'getUtxos', 'getSpendableUtxos',
+  'switchNetwork', 'switchAccount', 'summarizePsbt',
+  'buildSelfSend', 'buildSend', 'sendBitcoin', 'sendInscription',
+]);
+
+// ── Rate limiting (P1 security hardening) ──
+// Limit messages per origin to prevent request flooding.
+const MSG_RATE_LIMIT = 60; // max messages per window
+const MSG_RATE_WINDOW_MS = 10_000; // 10-second window
+const _msgTimestamps: number[] = [];
+function isRateLimited(): boolean {
+  const now = Date.now();
+  // Prune old timestamps
+  while (_msgTimestamps.length > 0 && now - _msgTimestamps[0] > MSG_RATE_WINDOW_MS) {
+    _msgTimestamps.shift();
+  }
+  if (_msgTimestamps.length >= MSG_RATE_LIMIT) return true;
+  _msgTimestamps.push(now);
+  return false;
+}
+
+// ── Max payload size (P1 security hardening) ──
+const MAX_PAYLOAD_BYTES = 512_000; // 512 KB
+
+// Target origin for postMessage — use page origin instead of '*' to prevent
+// cross-origin iframes from intercepting wallet responses.
+const PAGE_ORIGIN = window.location.origin;
 
 // Validate extension context is still active
 function isExtensionContextValid(): boolean {
@@ -56,17 +81,36 @@ window.addEventListener('message', (event: MessageEvent) => {
   // Handle bitmapwallet messages
   if (data && data.target === 'bitmapwallet' && data.type === PAGE_REQ) {
     const { id, method, params } = data;
+
+    // Method allowlist check
+    if (typeof method !== 'string' || !ALLOWED_METHODS.has(method)) {
+      window.postMessage({ target: 'bitmapwallet', type: PAGE_RES, id, error: { code: -32601, message: `Method not allowed: ${method}` } }, PAGE_ORIGIN);
+      return;
+    }
+
+    // Rate limiting check
+    if (isRateLimited()) {
+      window.postMessage({ target: 'bitmapwallet', type: PAGE_RES, id, error: { code: -32000, message: 'Rate limited. Too many requests.' } }, PAGE_ORIGIN);
+      return;
+    }
+
+    // Payload size check
+    try {
+      if (JSON.stringify(params || null).length > MAX_PAYLOAD_BYTES) {
+        window.postMessage({ target: 'bitmapwallet', type: PAGE_RES, id, error: { code: -32000, message: 'Payload too large.' } }, PAGE_ORIGIN);
+        return;
+      }
+    } catch {}
     
     // Check if extension context is valid before attempting communication
     if (!isExtensionContextValid()) {
       console.error('❌ BitmapWallet: Extension context invalidated. Please reload the page.');
-      extensionActive = false;
       window.postMessage({ 
         target: 'bitmapwallet', 
         type: PAGE_RES, 
         id, 
         error: { message: 'Extension context invalidated. Please reload the page.' } 
-      }, '*');
+      }, PAGE_ORIGIN);
       return;
     }
     
@@ -79,7 +123,7 @@ window.addEventListener('message', (event: MessageEvent) => {
             type: PAGE_RES, 
             id, 
             error: { message: chrome.runtime.lastError.message || 'Extension communication failed' } 
-          }, '*');
+          }, PAGE_ORIGIN);
           return;
         }
         
@@ -87,7 +131,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         // this callback may be undefined. Only forward when we actually have a payload.
         if (response && (Object.prototype.hasOwnProperty.call(response, 'result') || Object.prototype.hasOwnProperty.call(response, 'error'))) {
           const message = { target: 'bitmapwallet', type: PAGE_RES, id, result: response.result, error: response.error };
-          window.postMessage(message, '*');
+          window.postMessage(message, PAGE_ORIGIN);
         }
       });
     } catch (e: any) {
@@ -97,7 +141,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         type: PAGE_RES, 
         id, 
         error: { message: `Extension error: ${e.message || 'context invalidated'}` } 
-      }, '*');
+      }, PAGE_ORIGIN);
     }
   }
   
@@ -112,7 +156,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         requestId,
         success: false,
         error: 'Extension context invalidated. Please reload the page.'
-      }, '*');
+      }, PAGE_ORIGIN);
       return;
     }
     
@@ -125,7 +169,7 @@ window.addEventListener('message', (event: MessageEvent) => {
             requestId,
             success: false,
             error: chrome.runtime.lastError.message || 'Extension communication failed'
-          }, '*');
+          }, PAGE_ORIGIN);
           return;
         }
         
@@ -136,7 +180,7 @@ window.addEventListener('message', (event: MessageEvent) => {
             success: response.success,
             data: response.data,
             error: response.error
-          }, '*');
+          }, PAGE_ORIGIN);
         }
       });
     } catch (e: any) {
@@ -145,7 +189,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         requestId,
         success: false,
         error: `Extension error: ${e.message || 'context invalidated'}`
-      }, '*');
+      }, PAGE_ORIGIN);
     }
   }
 });
@@ -155,9 +199,9 @@ chrome.runtime.onMessage.addListener((msg) => {
   // Handle bitmapwallet messages
   if (msg && msg.channel === 'bitmapwallet') {
     if (msg.type === PAGE_EVT) {
-      window.postMessage({ target: 'bitmapwallet', type: PAGE_EVT, event: msg.event, data: msg.data }, '*');
+      window.postMessage({ target: 'bitmapwallet', type: PAGE_EVT, event: msg.event, data: msg.data }, PAGE_ORIGIN);
     } else if (msg.type === PAGE_RES) {
-      window.postMessage({ target: 'bitmapwallet', type: PAGE_RES, id: msg.id, result: msg.result, error: msg.error }, '*');
+      window.postMessage({ target: 'bitmapwallet', type: PAGE_RES, id: msg.id, result: msg.result, error: msg.error }, PAGE_ORIGIN);
     }
   }
   
@@ -168,7 +212,7 @@ chrome.runtime.onMessage.addListener((msg) => {
       type: 'BLOCK_UPDATE',
       network: msg.network,
       data: msg.data
-    }, '*');
+    }, PAGE_ORIGIN);
   }
 });
 

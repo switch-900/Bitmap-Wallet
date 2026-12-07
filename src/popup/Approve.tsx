@@ -1,18 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import { ecc } from '../utils/ecc'; // shared ECC init
 import { storage } from '../utils/storage';
 import { decryptMnemonic } from '../utils/secureStorage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
+import { storeSessionSecrets, getSessionSecrets } from '../utils/sessionVault';
+import { wipeString } from '../utils/memoryGuard';
 import { deriveTaprootKeypairFromSeed, signMatchingInputs, pickSigningNodeForPsbt, enrichInputsForSigning, detectInputTypeFromScript, pushPsbt as pushPsbtUtil } from '../utils/psbt';
 import { checkUtxoForAssets } from '../utils/utxoFilter';
 import PsbtSummary from './PsbtSummary';
 import PsbtFriendlyView from './PsbtFriendlyView';
-import VaultAuthModal from './VaultAuthModal';
-import { actionRequires2FA } from '../utils/vault';
-import { psbtRequires2FA } from '../utils/vault2fa';
-
-bitcoin.initEccLib(ecc as any);
+import { getTxExplorerUrl } from '../utils/api';
+import { signPsbtHd, walletStore, validateSpend, type WalletState } from '../wallet';
 
 function useQuery() {
   return useMemo(() => new URLSearchParams(window.location.search), []);
@@ -34,10 +33,12 @@ export default function Approve() {
     totalOut: number; 
     totalIn?: number; 
     fee?: number; 
+    vsize?: number;
     hasAssetRisk?: boolean;
     assetInputs?: Array<{ txid: string; vout: number; value: number; assets: any }>;
     assetOutputs?: Array<{ index: number; value: number; address?: string; isTaproot?: boolean }>;
-    decoded?: any 
+    decoded?: any;
+    ownAddresses?: string[];
   }>(null);
   const [signPreview, setSignPreview] = useState<null | {
     xOnlyHex: string;
@@ -48,9 +49,26 @@ export default function Approve() {
   }>(null);
   const [successTxId, setSuccessTxId] = useState<string | null>(null);
   const [networkSettings, setNetworkSettings] = useState<'mainnet' | 'testnet'>('mainnet');
-  const [vaultAuthOpen, setVaultAuthOpen] = useState(false);
-  const [pendingApproval, setPendingApproval] = useState<null | { method: 'signPsbt' | 'signAndPushPsbt' | 'signPsbts'; params: any }>(null);
-  const [vaultAuthSatisfied, setVaultAuthSatisfied] = useState(false);
+  const [explorerUrl, setExplorerUrl] = useState('');
+  const [lockoutRemaining, setLockoutRemaining] = useState(0);
+  const failedAttempts = useRef(0);
+  const lockoutTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const startLockout = (durationMs: number) => {
+    const until = Date.now() + durationMs;
+    if (lockoutTimer.current) clearInterval(lockoutTimer.current);
+    setLockoutRemaining(Math.ceil(durationMs / 1000));
+    lockoutTimer.current = setInterval(() => {
+      const left = Math.ceil((until - Date.now()) / 1000);
+      if (left <= 0) {
+        setLockoutRemaining(0);
+        if (lockoutTimer.current) clearInterval(lockoutTimer.current);
+        lockoutTimer.current = null;
+      } else {
+        setLockoutRemaining(left);
+      }
+    }, 500);
+  };
 
   useEffect(() => {
     let alive = true;
@@ -74,7 +92,16 @@ export default function Approve() {
     })();
   }, []);
 
+  // Resolve explorer URL when a transaction is successfully broadcast
+  useEffect(() => {
+    if (successTxId) {
+      const isTestnet = networkSettings === 'testnet';
+      getTxExplorerUrl(successTxId, isTestnet ? 'testnet' : 'mainnet').then(setExplorerUrl);
+    }
+  }, [successTxId, networkSettings]);
+
   async function tryUnlock() {
+    if (lockoutRemaining > 0) return;
     try {
       const bundle = await storage.get<string>('vault');
       if (!bundle) { setError('Vault not found.'); return; }
@@ -84,35 +111,43 @@ export default function Approve() {
       if (passBundle) {
         try { pf = await decryptMnemonic(passBundle, password); } catch {}
       }
+      failedAttempts.current = 0;
       setMnemonic(m);
       setPassphrase(pf);
       setLocked(false);
-      try {
-        // @ts-ignore
-        if (typeof chrome !== 'undefined' && chrome?.storage?.session) {
-          chrome.storage.session.set({ unlocked: true });
-        }
-      } catch {}
+      // Store to session vault so future approval popups can auto-unlock
+      try { await storeSessionSecrets({ mnemonic: m, passphrase: pf }); } catch {}
+      // Wipe password from state
+      setPassword(wipeString(password.length));
+      setPassword('');
     } catch {
-      setError('Invalid password.');
+      failedAttempts.current++;
+      const MAX_ATTEMPTS = 5;
+      const BASE_LOCKOUT_MS = 5_000;
+      if (failedAttempts.current >= MAX_ATTEMPTS) {
+        const lockMs = Math.min(BASE_LOCKOUT_MS * Math.pow(2, failedAttempts.current - MAX_ATTEMPTS), 300_000);
+        startLockout(lockMs);
+        setError(`Too many failed attempts. Try again in ${Math.ceil(lockMs / 1000)}s.`);
+      } else {
+        setError(`Invalid password. (${MAX_ATTEMPTS - failedAttempts.current} attempts remaining)`);
+      }
     }
   }
 
-  // Detect session-unlocked flag (informational), but still require mnemonic in this window
+  // Try to rehydrate from session vault (user already unlocked in main popup).
+  // If successful, skip the password prompt entirely.
   useEffect(() => {
     let alive = true;
-    try {
-      // @ts-ignore
-      if (typeof chrome !== 'undefined' && chrome?.storage?.session) {
-        chrome.storage.session.get(['unlocked'], (res: any) => {
-          if (!alive) return;
-          if (res && res.unlocked) {
-            // Do not auto-clear locked unless we actually have mnemonic; keep UI prompting for password
-            // setLocked(false);
-          }
-        });
-      }
-    } catch {}
+    (async () => {
+      try {
+        const session = await getSessionSecrets();
+        if (session && alive) {
+          setMnemonic(session.mnemonic);
+          setPassphrase(session.passphrase);
+          setLocked(false);
+        }
+      } catch {}
+    })();
     return () => { alive = false; };
   }, []);
 
@@ -305,7 +340,6 @@ export default function Approve() {
         const expectedScript = p2tr.output;
         const expectedAddress = p2tr.address || pick.expectedAddress;
         const inputsArr: any[] = (psbt as any).data?.inputs || [];
-        const txInputs: Array<{ hash: Buffer; index: number }> = (psbt as any).txInputs || [];
         let willSign = 0;
         const perInput: Array<{ index: number; address?: string; match: boolean; type: string }> = [];
         for (let i = 0; i < inputsArr.length; i++) {
@@ -358,25 +392,39 @@ export default function Approve() {
   const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
   if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
 
-        // 2FA: If PSBT includes any vaulted inputs and vault 2FA is enabled, prompt before signing
-        try {
-          const { required, outpoints } = await psbtRequires2FA(psbt);
-          if (!vaultAuthSatisfied && required) {
-            setPendingApproval({ method, params });
-            setVaultAuthOpen(true);
-            return; // wait for passcode
-          }
-        } catch {}
+        // 2FA removed — proceed directly to signing
 
-        // Defense-in-depth: final pre-sign assert just before signing
+        // ── Inscription safety policy enforcement (P0) ──
+        // Before signing, check if any PSBT inputs are inscription-bearing UTXOs
         try {
-          const { required, outpoints } = await psbtRequires2FA(psbt);
-          if (!vaultAuthSatisfied && required) {
-            setPendingApproval({ method, params });
-            setVaultAuthOpen(true);
-            return; // wait for passcode
+          const profiles0 = (await storage.get<any[]>('walletProfiles')) || [];
+          const currentId0 = await storage.get<string>('currentProfileId');
+          const pi0 = (profiles0.find(p => p.id === currentId0) || profiles0[0] || { accountIndex: 0 }).accountIndex || 0;
+          const netName0 = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+          const ws0 = await walletStore.load(netName0 as any, pi0);
+          if (ws0) {
+            const tx0: any = (psbt as any).__CACHE?.__TX || (psbt as any).data?.globalMap?.unsignedTx;
+            const txIns0: Array<{ hash: Buffer; index: number }> = tx0?.ins || tx0?.txInputs || [];
+            const inputOutpoints = txIns0.map(tin => {
+              const txid = Buffer.from(tin.hash).reverse().toString('hex');
+              return `${txid}:${tin.index}`;
+            });
+            const spendCheck = validateSpend(ws0, inputOutpoints);
+            if (!spendCheck.safe && spendCheck.dangerousUtxos.length > 0) {
+              const inscriptionWarnings = spendCheck.dangerousUtxos.map(d => d.warning).join('\n');
+              const userConfirmed = window.confirm(
+                `⚠️ INSCRIPTION SAFETY WARNING\n\n` +
+                `This transaction spends UTXOs that contain inscriptions or other assets:\n\n` +
+                `${inscriptionWarnings}\n\n` +
+                `Proceeding may DESTROY these assets. Continue anyway?`
+              );
+              if (!userConfirmed) {
+                setError('Transaction cancelled: inscription safety check failed.');
+                return;
+              }
+            }
           }
-        } catch {}
+        } catch { /* Non-fatal: if wallet state is unavailable, proceed with UI-level warnings only */ }
 
         // Gather candidate account indexes: current profile, all profiles, and a tiny fallback scan 0..4
         const profiles = (await storage.get<any[]>('walletProfiles')) || [];
@@ -386,14 +434,60 @@ export default function Approve() {
   const profileIndexes = Array.from(new Set([primaryIndex, ...profiles.map(p => p.accountIndex || 0), ...fallbackScan2]));
 
         const seed = passphrase ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase) : await mnemonicToSeed(mnemonic);
+        try {
         const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+
+        // Try HD multi-address signing first
+        try {
+          const ws = await walletStore.load(netName, primaryIndex);
+          if (ws && Object.keys(ws.addresses).length > 1) {
+            const result = await signPsbtHd(psbt, seed, ws, netName);
+            if (result.signed > 0) {
+              if (method === 'signPsbt') {
+                const signedResult = inputFormat === 'hex' ? psbt.toBuffer().toString('hex') : psbt.toBase64();
+                let broadcastTxId: string | undefined = undefined;
+                try {
+                  const autoBroadcast = (settings.autoBroadcastAfterSign === true);
+                  if (autoBroadcast) {
+                    const unsignedCount = result.total - result.signed;
+                    if (unsignedCount > 0) {
+                      throw new Error(`Auto-broadcast requires all inputs signed: ${result.signed}/${result.total}. Disable in Settings or use signAndPushPsbt.`);
+                    }
+                    const res = await pushPsbtUtil(psbt, true);
+                    broadcastTxId = res.txid;
+                  }
+                } catch { /* ignore broadcast errors here; still return signed PSBT */ }
+                chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: signedResult });
+                if (broadcastTxId) {
+                  setSuccessTxId(broadcastTxId);
+                  setTimeout(() => window.close(), 5000);
+                } else {
+                  window.close();
+                }
+                return;
+              } else {
+                // signAndPushPsbt
+                const unsignedCount = result.total - result.signed;
+                if (unsignedCount > 0) {
+                  throw new Error(`This request requires signing all inputs before broadcast. Signed ${result.signed}/${result.total}.`);
+                }
+                const { txid, txHex } = await pushPsbtUtil(psbt, true);
+                chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: { txid, hex: txHex } });
+                setSuccessTxId(txid);
+                setTimeout(() => window.close(), 5000);
+                return;
+              }
+            }
+          }
+        } catch {}
+
+        // Fallback: legacy single-account signing via pickSigningNodeForPsbt
         const pick = pickSigningNodeForPsbt(psbt, seed, netName, profileIndexes);
         // Partial signing: sign only inputs that match the chosen account's P2TR script
         const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
         const xOnly = pick.node.publicKey.slice(1, 33);
         const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
         const expectedScript = expectedP2TR.output;
-        const matchCount = ((psbt as any).data?.inputs || []).filter((i: any) => i?.witnessUtxo?.script && expectedScript && i.witnessUtxo.script.equals(expectedScript)).length;
         const { signed: signedCount, total, attempted, lastErrorMessage } = signMatchingInputs(psbt, pick.node, expectedScript);
         if (attempted === 0) {
           const expAddr = expectedP2TR.address || pick.expectedAddress;
@@ -409,7 +503,7 @@ export default function Approve() {
           const signedResult = inputFormat === 'hex' ? psbt.toBuffer().toString('hex') : psbt.toBase64();
           let broadcastTxId: string | undefined = undefined;
           try {
-            const autoBroadcast = (settings.autoBroadcastAfterSign !== false);
+            const autoBroadcast = (settings.autoBroadcastAfterSign === true);
             if (autoBroadcast) {
               if (signedCount !== total) {
                 throw new Error(`Auto-broadcast requires all inputs signed: ${signedCount}/${total}. Disable in Settings or use signAndPushPsbt.`);
@@ -417,7 +511,7 @@ export default function Approve() {
               const res = await pushPsbtUtil(psbt, true);
               broadcastTxId = res.txid;
             }
-          } catch (e) { /* ignore broadcast errors here; still return signed PSBT */ }
+          } catch { /* ignore broadcast errors here; still return signed PSBT */ }
           chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: signedResult });
           if (broadcastTxId) {
             // Show success UI if auto-broadcast succeeded
@@ -443,6 +537,7 @@ export default function Approve() {
           setTimeout(() => window.close(), 5000); // Auto-close after 5 seconds
           return;
         }
+        } finally { seed.fill(0); }
       }
 
       if (method === 'signPsbts') {
@@ -453,25 +548,7 @@ export default function Approve() {
         if (!Array.isArray(list) || list.some((s) => typeof s !== 'string')) throw new Error('psbtHexs must be string[]');
         const optionsArr: any[] = Array.isArray(params?.options) ? params.options : [];
 
-        // 2FA: if any PSBT in the batch touches vaulted assets and vault 2FA is enabled, prompt once
-        try {
-          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
-          const combinedKeys = new Set<string>();
-          for (const hex of (list as string[])) {
-            try {
-              const buf = Buffer.from(hex, 'hex');
-              const psbt = bitcoin.Psbt.fromBuffer(buf, { network });
-              await enrichInputsForSigning(psbt, netName);
-              const { outpoints } = await psbtRequires2FA(psbt);
-              for (const k of outpoints) combinedKeys.add(k);
-            } catch {}
-          }
-          if (!vaultAuthSatisfied && await actionRequires2FA(Array.from(combinedKeys))) {
-            setPendingApproval({ method: 'signPsbts', params });
-            setVaultAuthOpen(true);
-            return; // wait for passcode
-          }
-        } catch {}
+        // 2FA removed — proceed directly to batch signing
 
   // Prepare profile candidates and seed for per-PSBT picking
   const profiles = (await storage.get<any[]>('walletProfiles')) || [];
@@ -479,13 +556,18 @@ export default function Approve() {
   const primaryIndex = (profiles.find(p => p.id === currentId) || profiles[0] || { accountIndex: 0 }).accountIndex || 0;
   const candidateIndexes = Array.from(new Set([primaryIndex, ...profiles.map(p => p.accountIndex || 0), 0, 1, 2, 3, 4]));
   const seed = passphrase ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase) : await mnemonicToSeed(mnemonic);
-
+  try {
         const results: string[] = [];
+        const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+        // Try to load HD wallet state for multi-address signing
+        let ws: WalletState | null = null;
+        try { ws = await walletStore.load(netName, primaryIndex); } catch {}
+        const useHd = ws && Object.keys(ws.addresses).length > 1;
+
         for (let i = 0; i < list.length; i++) {
           const hex = list[i];
           const buf = Buffer.from(hex, 'hex');
           const psbt = bitcoin.Psbt.fromBuffer(buf, { network });
-          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
           await enrichInputsForSigning(psbt, netName);
           const types = ((psbt as any).data?.inputs || []).map((inpt: any) => detectInputTypeFromScript(inpt?.witnessUtxo?.script)).filter(Boolean);
           if (types.some((t: string) => t !== 'p2tr')) {
@@ -493,12 +575,17 @@ export default function Approve() {
             results.push(psbt.toBuffer().toString('hex'));
             continue;
           }
-          // Pick account per-PSBT and sign only matching inputs
-          const pick = pickSigningNodeForPsbt(psbt, seed, netName, candidateIndexes);
-          const xOnly = pick.node.publicKey.slice(1, 33);
-          const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network });
-          const expectedScript = expectedP2TR.output;
-          try { signMatchingInputs(psbt, pick.node, expectedScript); } catch {}
+          // Prefer HD multi-address signing, fallback to legacy single-account
+          if (useHd && ws) {
+            try { await signPsbtHd(psbt, seed, ws, netName); } catch {}
+          } else {
+            // Pick account per-PSBT and sign only matching inputs
+            const pick = pickSigningNodeForPsbt(psbt, seed, netName, candidateIndexes);
+            const xOnly = pick.node.publicKey.slice(1, 33);
+            const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network });
+            const expectedScript = expectedP2TR.output;
+            try { signMatchingInputs(psbt, pick.node, expectedScript); } catch {}
+          }
           const opts = optionsArr[i] || {};
           const autoFinalized = typeof opts.autoFinalized === 'boolean' ? opts.autoFinalized : true;
           if (autoFinalized) {
@@ -510,26 +597,34 @@ export default function Approve() {
         chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: results });
         window.close();
         return;
+  } finally { seed.fill(0); }
       }
 
       if (method === 'signMessage') {
         if (!mnemonic) { setLocked(true); setError('Unlock required.'); return; }
-        const message: unknown = params?.message ?? params?.msg;
+        const rawMessage: unknown = params?.message ?? params?.msg;
+        const message = typeof rawMessage === 'string' ? rawMessage : (typeof rawMessage === 'object' && rawMessage !== null ? (rawMessage as any).message ?? (rawMessage as any).msg ?? '' : String(rawMessage ?? ''));
         if (typeof message !== 'string' || !message.length) throw new Error('Missing message');
         const settings = (await storage.get<any>('settings')) || {};
         const seed = passphrase
           ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
           : await mnemonicToSeed(mnemonic);
+        try {
         const accountIndex = (await storage.get<number>('accountIndex')) || 0;
   const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, settings.network === 'testnet' ? 'testnet' : 'mainnet');
         if (!node.privateKey) throw new Error('Missing private key');
-        // Simple scheme: BIP340 Schnorr over sha256(message) with internal key (not BIP-322). Returns hex.
-        const msgHash = bitcoin.crypto.sha256(Buffer.from(message, 'utf8'));
+        // Domain-separated signing: prepend a tag to prevent signing transaction sighashes.
+        // Uses tagged hash similar to BIP-322: SHA256(SHA256("BitmapWallet/signMessage") || SHA256("BitmapWallet/signMessage") || message)
+        const tag = Buffer.from('BitmapWallet/signMessage', 'utf8');
+        const tagHash = bitcoin.crypto.sha256(tag);
+        const msgBuf = Buffer.from(message, 'utf8');
+        const msgHash = bitcoin.crypto.sha256(Buffer.concat([tagHash, tagHash, msgBuf]));
         const sig = ecc.signSchnorr(msgHash, node.privateKey);
         const hex = Buffer.from(sig).toString('hex');
         chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: hex });
         window.close();
         return;
+        } finally { seed.fill(0); }
       }
 
       // other methods that don't need secret simply approve
@@ -557,14 +652,11 @@ export default function Approve() {
 
   // Success UI for signAndPushPsbt
   if (successTxId) {
-    const isTestnet = networkSettings === 'testnet';
-    const mempoolUrl = isTestnet
-      ? `https://mempool.space/testnet/tx/${successTxId}`
-      : `https://mempool.space/tx/${successTxId}`;
+    const mempoolUrl = explorerUrl;
     
     return (
       <div className="section">
-        <h2 style={{ color: '#4ade80', marginTop: 0 }}>✓ Transaction Broadcast Successfully!</h2>
+        <h2 style={{ color: '#4ade80', marginTop: 0 }}>Transaction Broadcast Successfully!</h2>
         <div className="card">
           <div className="kv">
             <div>Transaction ID:</div>
@@ -632,8 +724,24 @@ export default function Approve() {
           </div>
         </div>
       )}
-      {params && method !== 'connect' && method !== 'signPsbt' && method !== 'signAndPushPsbt' && method !== 'signPsbts' && (
+      {params && method !== 'connect' && method !== 'signPsbt' && method !== 'signAndPushPsbt' && method !== 'signPsbts' && method !== 'signMessage' && (
         <RawParamsToggle params={params} />
+      )}
+
+      {/* Message signing: distinct visual frame */}
+      {method === 'signMessage' && params && (
+        <div className="message-sign-card">
+          <div className="message-sign-label">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="16" height="16">
+              <path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 4l-8 5-8-5V6l8 5 8-5v2z"/>
+            </svg>
+            You are signing this message:
+          </div>
+          <pre className="mono message-sign-content">{typeof (params?.message ?? params?.msg) === 'object' ? JSON.stringify(params?.message ?? params?.msg, null, 2) : String(params?.message ?? params?.msg ?? '')}</pre>
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
+            This is a plain text signature — it does <strong>not</strong> authorize any transaction or transfer of funds.
+          </div>
+        </div>
       )}
 
         {(method === 'signPsbt' || method === 'signAndPushPsbt' || method === 'signPsbts') && psbtInfo && (
@@ -653,7 +761,6 @@ export default function Approve() {
                   alignItems: 'center',
                   gap: '6px'
                 }}>
-                  <span style={{ fontSize: '16px' }}>🛑</span>
                   <span>Asset Protection: Transaction Blocked</span>
                 </div>
                 <div style={{ fontSize: '11px', color: '#7f1d1d', lineHeight: '1.4' }}>
@@ -666,7 +773,7 @@ export default function Approve() {
                     borderRadius: '4px',
                     fontSize: '10px'
                   }}>
-                    ⚠️ Assets must be transferred to outputs with matching postage values. This transaction has no matching outputs.
+                    Assets must be transferred to outputs with matching postage values. This transaction has no matching outputs.
                   </div>
                 </div>
               </div>
@@ -687,7 +794,6 @@ export default function Approve() {
                   alignItems: 'center',
                   gap: '6px'
                 }}>
-                  <span style={{ fontSize: '16px' }}>⚠️</span>
                   <span>Inscription Operation Detected</span>
                 </div>
                 <div style={{ fontSize: '11px', color: '#78350f', lineHeight: '1.4' }}>
@@ -704,7 +810,7 @@ export default function Approve() {
                     marginTop: '6px',
                     fontSize: '10px'
                   }}>
-                    💡 Inscription operations intentionally consume assets as inputs. Review the flow below carefully before approving.
+                    Inscription operations intentionally consume assets as inputs. Review the flow below carefully before approving.
                   </div>
                 </div>
               </div>
@@ -725,7 +831,7 @@ export default function Approve() {
                   alignItems: 'center',
                   gap: '6px'
                 }}>
-                  {(psbtInfo as any).isInscriptionPattern ? '📝' : '📦'} Asset Flow Tracking
+                  Asset Flow Tracking
                 </div>
                 
                 {/* Compact Input → Output Flow */}
@@ -768,10 +874,10 @@ export default function Approve() {
                               {ai.txid.slice(0, 12)}...:{ai.vout}
                             </div>
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px', marginTop: '3px' }}>
-                              {ai.assets.hasInscriptions && <span style={{ backgroundColor: '#fed7aa', color: '#9a3412', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>📝 Inscription</span>}
-                              {ai.assets.hasRunes && <span style={{ backgroundColor: '#ddd6fe', color: '#5b21b6', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>🏛️ Rune</span>}
-                              {ai.assets.hasAlkanes && <span style={{ backgroundColor: '#d1fae5', color: '#065f46', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>⚗️ Alkane</span>}
-                              {ai.assets.hasRareSats && <span style={{ backgroundColor: '#fbcfe8', color: '#9f1239', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>💎 Rare</span>}
+                              {ai.assets.hasInscriptions && <span style={{ backgroundColor: '#fed7aa', color: '#9a3412', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>Inscription</span>}
+                              {ai.assets.hasRunes && <span style={{ backgroundColor: '#ddd6fe', color: '#5b21b6', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>Rune</span>}
+                              {ai.assets.hasAlkanes && <span style={{ backgroundColor: '#d1fae5', color: '#065f46', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>Alkane</span>}
+                              {ai.assets.hasRareSats && <span style={{ backgroundColor: '#fbcfe8', color: '#9f1239', padding: '1px 5px', borderRadius: '3px', fontSize: '10px', fontWeight: '600' }}>Rare</span>}
                             </div>
                           </div>
                           <div style={{ 
@@ -802,7 +908,7 @@ export default function Approve() {
                             margin: '0 6px',
                             fontSize: '14px'
                           }}>
-                            {matchingOutput ? '↓' : '⚠️'}
+                            {matchingOutput ? '↓' : '!'}
                           </span>
                           <div style={{ 
                             height: '1px', 
@@ -885,12 +991,10 @@ export default function Approve() {
                 }}>
                   {(psbtInfo as any).isInscriptionPattern ? (
                     <>
-                      <span>⚠️</span>
                       <span>{psbtInfo.assetInputs.length} asset input(s) → Inscription operation</span>
                     </>
                   ) : (
                     <>
-                      <span>✓</span>
                       <span>{psbtInfo.assetInputs.length} asset(s) transferred safely</span>
                     </>
                   )}
@@ -907,10 +1011,12 @@ export default function Approve() {
               assetInputs={(psbtInfo as any).assetInputs}
               assetOutputs={(psbtInfo as any).assetOutputs}
               multiCount={multiCount}
+              vsize={psbtInfo.vsize}
+              walletAddresses={psbtInfo.ownAddresses ? new Set(psbtInfo.ownAddresses) : undefined}
             />
 
             <DetailsAccordion title="Advanced details">
-              <PsbtSummary info={psbtInfo as any} multiCount={multiCount} />
+              <PsbtSummary info={{ ...psbtInfo as any, walletAddresses: psbtInfo.ownAddresses ? new Set(psbtInfo.ownAddresses) : undefined }} multiCount={multiCount} />
             </DetailsAccordion>
           </>
         )}
@@ -962,16 +1068,16 @@ export default function Approve() {
             placeholder="Enter your password" 
             value={password} 
             onChange={(e) => setPassword(e.target.value)}
-            onKeyPress={(e) => e.key === 'Enter' && password && tryUnlock()}
+            onKeyPress={(e) => e.key === 'Enter' && password && lockoutRemaining <= 0 && tryUnlock()}
             style={{ marginBottom: 8 }}
           />
           <button 
             className="btn-primary" 
             onClick={tryUnlock} 
-            disabled={!password}
+            disabled={!password || lockoutRemaining > 0}
             style={{ width: '100%', padding: '8px' }}
           >
-            Unlock
+            {lockoutRemaining > 0 ? `Locked (${lockoutRemaining}s)` : 'Unlock'}
           </button>
         </div>
       ) : null}
@@ -1014,29 +1120,9 @@ export default function Approve() {
               : {})
           }}
         >
-          {(psbtInfo as any)?.isInscriptionPattern ? '⚠️ Approve' : 'Approve'}
+          {(psbtInfo as any)?.isInscriptionPattern ? 'Approve (Caution)' : 'Approve'}
         </button>
       </div>
-
-  {/* Vault passcode modal for PSBT approvals touching vaulted assets */}
-      <VaultAuthModal
-        isOpen={vaultAuthOpen}
-        onCancel={() => { setVaultAuthOpen(false); setPendingApproval(null); }}
-        onVerified={async () => {
-          try {
-            setVaultAuthOpen(false);
-            setVaultAuthSatisfied(true);
-            const p = pendingApproval;
-            setPendingApproval(null);
-            if (!p) return;
-            // Re-run approval with same request context after auth
-            await handleApprove();
-            setVaultAuthSatisfied(false);
-          } catch (e) {
-            // surface any error via existing error state
-          }
-        }}
-      />
     </div>
   );
 }

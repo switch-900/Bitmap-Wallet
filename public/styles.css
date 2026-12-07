@@ -2,15 +2,20 @@
 :root {
   --bg: #0d0e10;
   --bg-elev: #15171a;
+  --bg-elev-2: #1c1f24;
   --text: #e6e6e6;
+  --text-secondary: #b8bcc2;
   --muted: #9aa0a6;
   --border: #23262b;
+  --border-hover: #33373d;
   --accent: #ff7a18; /* orange */
   --accent-2: #ff9a3c;
+  --accent-glow: rgba(255, 122, 24, 0.12);
   --ok: #2ecc71;
   --warn: #f1c40f;
   --err: #e74c3c;
   --shadow: 0 8px 24px rgba(0,0,0,0.35);
+  --shadow-lg: 0 12px 40px rgba(0,0,0,0.5);
   
   /* Standardized sizing for 375x600 extension */
   --extension-width: 375px;
@@ -20,6 +25,12 @@
   --modal-padding: 16px;
   --scroll-area-height: 240px;
   --compact-scroll-height: 180px;
+  
+  /* Transition presets */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --duration-fast: 0.15s;
+  --duration-normal: 0.25s;
 }
 
 * { box-sizing: border-box; }
@@ -32,6 +43,56 @@ html, body {
   max-height: 600px;
   overflow-y: auto;
   overflow-x: hidden;
+  scroll-behavior: smooth;
+}
+
+/* Fullscreen / windowed mode: expand to fill viewport and center content */
+@media (min-width: 500px) {
+  html, body {
+    width: 100%;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  body {
+    width: 100% !important;
+    height: 100% !important;
+  }
+  .container {
+    width: 100%;
+    max-width: 600px;
+    height: 100%;
+    margin: 0 auto;
+  }
+  .full-center {
+    width: 100%;
+    max-width: 600px;
+    height: 100%;
+    margin: 0 auto;
+  }
+  .modal-backdrop .modal {
+    max-width: 560px;
+  }
+  .bottom-nav {
+    max-width: 600px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+  }
+}
+
+/* Focus-visible styles for keyboard accessibility */
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 @keyframes fadeIn {
@@ -44,6 +105,11 @@ html, body {
   to { transform: translateY(0); opacity: 1; }
 }
 
+@keyframes slideDown {
+  from { transform: translateY(-10px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
@@ -52,6 +118,26 @@ html, body {
 @keyframes spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
+@keyframes scaleIn {
+  from { transform: scale(0.95); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+@keyframes toastIn {
+  from { transform: translateY(12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes toastOut {
+  from { transform: translateY(0); opacity: 1; }
+  to { transform: translateY(-12px); opacity: 0; }
 }
 
 body {
@@ -126,15 +212,22 @@ body {
 .card {
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 12px;
   box-shadow: var(--shadow);
   padding: 8px;
+  transition: border-color var(--duration-fast) ease;
+}
+.card:hover {
+  border-color: var(--border-hover);
 }
 
 /* Inscription card hover effect */
+.inscription-card {
+  transition: transform var(--duration-normal) var(--ease-out), box-shadow var(--duration-normal) var(--ease-out);
+}
 .inscription-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 12px 32px rgba(255, 122, 24, 0.15), 0 0 0 1px rgba(255, 122, 24, 0.2);
+  transform: translateY(-3px);
+  box-shadow: 0 12px 32px rgba(255, 122, 24, 0.15), 0 0 0 1px rgba(255, 122, 24, 0.25);
 }
 .inscription-card:active {
   transform: translateY(0);
@@ -155,29 +248,34 @@ button {
   background: linear-gradient(180deg, var(--accent), var(--accent-2));
   color: #111;
   border: none;
-  border-radius: 8px;
-  padding: 8px 12px;
+  border-radius: 10px;
+  padding: 10px 14px;
   cursor: pointer;
   font-weight: 700;
   font-size: 13px;
-  transition: transform 0.08s ease, box-shadow 0.2s ease, filter 0.2s ease;
-  box-shadow: 0 6px 14px rgba(255,122,24,0.25);
+  transition: transform 0.08s ease, box-shadow var(--duration-normal) ease, filter var(--duration-normal) ease;
+  box-shadow: 0 4px 12px rgba(255,122,24,0.25);
 }
-button:hover { filter: brightness(1.05); }
-button:active { transform: translateY(1px); }
-button:disabled { opacity: 0.6; cursor: not-allowed; }
+button:hover { filter: brightness(1.08); box-shadow: 0 6px 16px rgba(255,122,24,0.3); }
+button:active { transform: translateY(1px); box-shadow: 0 2px 8px rgba(255,122,24,0.2); }
+button:disabled { opacity: 0.5; cursor: not-allowed; filter: none; box-shadow: none; }
 
-input[type="password"], input[type="text"] {
+input[type="password"], input[type="text"], input[type="number"] {
   width: 100%;
   background: #0e1013;
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
+  border-radius: 10px;
+  padding: 10px 12px;
   font-size: 13px;
   outline: none;
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
 }
-input::placeholder { color: #6b7280; }
+input:focus {
+  border-color: rgba(255,122,24,0.5);
+  box-shadow: 0 0 0 3px rgba(255,122,24,0.08);
+}
+input::placeholder { color: #555a63; }
 
 /* Secondary button: simple box with text */
 .btn-secondary {
@@ -249,11 +347,12 @@ input::placeholder { color: #6b7280; }
 /* Tabs */
 .tabs {
   display: flex;
-  border-bottom: 1px solid var(--border);
-  gap: 2px;
+  border-bottom: 2px solid var(--border);
+  gap: 0;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+  padding: 0 2px;
 }
 .tabs::-webkit-scrollbar { display: none; }
 .tab {
@@ -262,24 +361,31 @@ input::placeholder { color: #6b7280; }
   color: var(--muted);
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 8px 6px;
+  margin-bottom: -2px;
+  padding: 10px 10px 8px;
   cursor: pointer;
   font-weight: 600;
   font-size: 12px;
-  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+  white-space: nowrap;
+  transition: color var(--duration-fast) ease, border-color var(--duration-fast) ease, background var(--duration-fast) ease;
   border-top-left-radius: 8px;
   border-top-right-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 .tab:hover {
   color: var(--text);
-  background: rgba(255,122,24,0.07);
+  background: rgba(255,122,24,0.06);
 }
 .tab.active {
-  color: var(--text);
+  color: var(--accent-2);
   border-bottom-color: var(--accent);
+  background: rgba(255,122,24,0.05);
 }
 .tab-panel {
   padding: 0; /* remove padding to maximize content area */
+  animation: fadeIn 0.2s ease-out;
 }
 
 /* Inline badges/info */
@@ -300,18 +406,153 @@ input::placeholder { color: #6b7280; }
   color: #b794f6;
   border-color: rgba(138, 43, 226, 0.3);
 }
-
-.badge-alkane {
-  background: rgba(16, 185, 129, 0.15);
-  color: #6ee7b7;
-  border-color: rgba(16, 185, 129, 0.3);
+.badge-safe {
+  background: rgba(46, 204, 113, 0.15);
+  color: var(--ok);
+  border-color: rgba(46, 204, 113, 0.3);
 }
-
+.badge-op-return {
+  background: rgba(59, 130, 246, 0.15);
+  color: #93c5fd;
+  border-color: rgba(59, 130, 246, 0.3);
+}
 .badge-rare {
-  background: rgba(234, 179, 8, 0.15);
-  color: #fcd34d;
-  border-color: rgba(234, 179, 8, 0.3);
+  background: rgba(236, 72, 153, 0.15);
+  color: #f9a8d4;
+  border-color: rgba(236, 72, 153, 0.3);
 }
+.badge-rare-category {
+  background: rgba(30, 58, 138, 0.8);
+  color: #fff;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+  letter-spacing: 0.3px;
+}
+
+/* Spinner utility for inline button loaders */
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.6s linear infinite;
+}
+
+/* Inscription card overlay (hover details) */
+.inscription-overlay {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  background: linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.7) 70%, transparent 100%);
+  backdrop-filter: blur(8px);
+  padding: 24px 8px 8px 8px;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+}
+.inscription-card:hover .inscription-overlay {
+  opacity: 1;
+}
+
+/* Inscription badge overlay bar */
+.inscription-badge-bar {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+.inscription-badge-bar.selection-mode {
+  left: 48px;
+  right: 48px;
+}
+
+/* Inscription group header */
+.inscription-group-header {
+  grid-column: span 2;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+.inscription-group-header.reinscription {
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(251, 207, 232, 0.08));
+  border: 1px solid rgba(236, 72, 153, 0.3);
+}
+.inscription-group-header.standard {
+  background: linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(147, 197, 253, 0.08));
+  border: 1px solid rgba(59, 130, 246, 0.3);
+}
+.reinscription-badge {
+  background: linear-gradient(135deg, #ec4899, #f472b6);
+  color: white;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(236, 72, 153, 0.3);
+}
+
+/* Message signing distinct card */
+.message-sign-card {
+  padding: 12px;
+  background: rgba(59, 130, 246, 0.06);
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 10px;
+}
+.message-sign-card .message-sign-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #93c5fd;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.message-sign-card .message-sign-content {
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(59, 130, 246, 0.15);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+/* Password strength meter */
+.pw-strength-bar {
+  display: flex;
+  gap: 3px;
+  margin-bottom: 4px;
+}
+.pw-strength-bar .pw-strength-segment {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.1);
+  transition: background 0.2s;
+}
+.pw-strength-bar .pw-strength-segment.pw-err { background: var(--err); }
+.pw-strength-bar .pw-strength-segment.pw-warn-orange { background: #e67e22; }
+.pw-strength-bar .pw-strength-segment.pw-warn { background: var(--warn); }
+.pw-strength-bar .pw-strength-segment.pw-ok { background: var(--ok); }
+.pw-strength-bar .pw-strength-segment.pw-ok-strong { background: #27ae60; }
 
 /* High-contrast vault status badge */
 .vault-badge {
@@ -423,51 +664,53 @@ input::placeholder { color: #6b7280; }
   color: var(--text);
 }
 
-/* Scrollbar tweak (WebKit) */
-*::-webkit-scrollbar { width: 10px; height: 10px; }
-*::-webkit-scrollbar-thumb { background: #1f2329; border-radius: 8px; }
-*::-webkit-scrollbar-thumb:hover { background: #2a2f36; }
+/* Hide scrollbars globally — content still scrollable */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
 
 /* Modal */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  width: 375px;
-  height: 600px;
-  background: rgba(0,0,0,0.55);
+  width: 100%;
+  height: 100%;
+  background: rgba(0,0,0,0.6);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 30;
+  animation: fadeIn 0.15s ease-out;
 }
 .modal {
   width: 343px;
   max-height: 568px;
   background: var(--bg-elev);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  border-radius: 14px;
+  box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
+  animation: scaleIn 0.2s var(--ease-out);
 }
 .modal-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-bottom: 1px solid var(--border);
 }
-.modal-body { padding: 12px; color: var(--text); overflow-y: auto; flex: 1; min-height: 0; }
-.modal-actions { padding: 10px 12px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; }
+.modal-body { padding: 14px; color: var(--text); overflow-y: auto; flex: 1; min-height: 0; }
+.modal-actions { padding: 12px 14px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; }
 
 /* Bottom navigation */
 .bottom-nav {
   position: fixed;
   left: 0; right: 0; bottom: 0;
-  background: rgba(13,14,16,0.95);
-  backdrop-filter: blur(12px);
+  background: rgba(13,14,16,0.92);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--border);
-  padding: 6px 8px;
+  padding: 8px 12px;
   display: flex;
-  gap: 6px;
+  gap: 8px;
   justify-content: center;
   z-index: 25;
 }
@@ -475,19 +718,317 @@ input::placeholder { color: #6b7280; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  background: rgba(255,122,24,0.1);
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-elev);
   color: var(--text);
-  border: 1px solid rgba(255,122,24,0.2);
-  border-radius: 6px;
-  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 14px;
   font-weight: 600;
   font-size: 11px;
-  min-width: 40px;
-  transition: all 0.2s ease;
+  min-width: 60px;
+  transition: all var(--duration-normal) var(--ease-out);
+  box-shadow: none;
 }
 .bottom-nav-btn:hover { 
-  background: rgba(255,122,24,0.2); 
-  transform: translateY(-1px);
+  background: var(--accent-glow); 
+  border-color: rgba(255,122,24,0.3);
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(255,122,24,0.15);
 }
-.bottom-nav-btn .icon { display: inline-flex; }
+.bottom-nav-btn:active {
+  transform: translateY(0);
+}
+
+
+/* Toast notifications */
+.toast-container {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.toast {
+  pointer-events: auto;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  animation: toastIn 0.25s var(--ease-out);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+}
+.toast.toast-exit {
+  animation: toastOut 0.2s ease-in forwards;
+}
+.toast-success {
+  background: rgba(46, 204, 113, 0.9);
+  color: #fff;
+}
+.toast-error {
+  background: rgba(231, 76, 60, 0.9);
+  color: #fff;
+}
+.toast-info {
+  background: rgba(255, 122, 24, 0.9);
+  color: #111;
+}
+
+/* Balance display */
+.balance-display {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  background: linear-gradient(135deg, rgba(255,122,24,0.06) 0%, rgba(255,154,60,0.03) 100%);
+  border-radius: 10px;
+  border: 1px solid rgba(255,122,24,0.1);
+  margin-top: 6px;
+}
+.balance-main {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.balance-main .amount {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.balance-main .unit {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+}
+.balance-secondary {
+  display: flex;
+  gap: 12px;
+  font-size: 11px;
+}
+.balance-secondary .item {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.balance-secondary .label { color: var(--muted); }
+.balance-secondary .value { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+/* Empty state */
+.empty-state {
+  text-align: center;
+  padding: 32px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.empty-state .empty-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.empty-state .empty-desc {
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.5;
+  max-width: 260px;
+}
+
+/* Settings section headers */
+.settings-section {
+  padding: 6px 12px 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+/* Loading screen */
+.loading-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  animation: fadeIn 0.3s ease-out;
+}
+.loading-screen .brand-logo {
+  width: 48px;
+  height: auto;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+.loading-screen .loading-text {
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+/* Address bar */
+.address-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  transition: border-color var(--duration-fast) ease;
+}
+.address-bar:hover {
+  border-color: var(--border-hover);
+}
+.address-bar code {
+  flex: 1;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+/* Checkbox toggle custom */
+.toggle-check {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  appearance: none;
+  -webkit-appearance: none;
+  background: #333;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background var(--duration-fast) ease;
+  flex-shrink: 0;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+.toggle-check:checked {
+  background: var(--accent);
+}
+.toggle-check::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  background: white;
+  border-radius: 50%;
+  transition: transform var(--duration-fast) var(--ease-spring);
+}
+.toggle-check:checked::after {
+  transform: translateX(16px);
+}
+
+/* ========== Inscription Builder ========== */
+.inscription-builder .card {
+  max-width: 600px;
+  margin: 0 auto;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.inscription-builder .section { margin-bottom: 20px; }
+.inscription-builder .label {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.8);
+  margin-bottom: 8px;
+  display: block;
+}
+.inscription-builder .value {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.95);
+  margin-bottom: 8px;
+}
+.inscription-builder .mono { font-family: 'Courier New', monospace; }
+.inscription-builder input[type="text"],
+.inscription-builder input[type="number"],
+.inscription-builder select,
+.inscription-builder textarea {
+  width: 100%;
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 13px;
+  transition: border-color 0.2s;
+}
+.inscription-builder input:focus,
+.inscription-builder select:focus,
+.inscription-builder textarea:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.inscription-builder input:disabled { opacity: 0.5; cursor: not-allowed; }
+.inscription-builder textarea { resize: vertical; min-height: 80px; }
+.inscription-builder button {
+  padding: 10px 20px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 6px;
+  color: #fff;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.inscription-builder button:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.inscription-builder button.selected {
+  background: rgba(74, 144, 226, 0.3);
+  border-color: rgba(74, 144, 226, 0.6);
+}
+.inscription-builder button.primary {
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  font-weight: 600;
+}
+.inscription-builder button.primary:hover {
+  background: linear-gradient(135deg, #5568d3 0%, #6a3f8f 100%);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.3);
+}
+.inscription-builder .row { display: flex; gap: 12px; }
+.inscription-builder .mt-16 { margin-top: 16px; }
+.inscription-builder .badge {
+  display: inline-block;
+  padding: 4px 10px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.inscription-builder table { border-collapse: collapse; width: 100%; }
+.inscription-builder table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.inscription-builder table tr:last-child td { border-bottom: none; }
+.inscription-builder pre {
+  background: rgba(0, 0, 0, 0.3);
+  padding: 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}

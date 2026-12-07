@@ -12,17 +12,30 @@ import Approve from './Approve';
 import BottomNav from './BottomNav';
 import SendBtcModal from './SendBtcModal';
 import SendAssetModal from './SendAssetModal';
-import VaultAuthModal from './VaultAuthModal';
 import { primeAssetCacheForUtxos } from '../utils/assetDb';
 import { resolveOutpointInscriptionIds, fetchInscriptionContent } from '../utils/inscriptions';
 import { fetchUtxos } from '../utils/api';
+import BrandLogo from './components/BrandLogo';
+import { ToastProvider } from './components/Toast';
+import { wipeString } from '../utils/memoryGuard';
+import { storeSessionSecrets, getSessionSecrets, clearSessionSecrets } from '../utils/sessionVault';
+import { type WalletState, walletStore } from '../wallet';
 
 export default function App() {
+  return (
+    <ToastProvider>
+      <AppInner />
+    </ToastProvider>
+  );
+}
+
+function AppInner() {
   const [utxoData, setUtxoData] = useState<any[]>([]);
   const [address, setAddress] = useState<string>('');
   const [mnemonic, setMnemonic] = useState<string>('');
   const [hasVault, setHasVault] = useState<boolean>(false);
   const [loadingVault, setLoadingVault] = useState<boolean>(true);
+  const [walletState, setWalletState] = useState<WalletState | null>(null);
   const [showAbout, setShowAbout] = useState<boolean>(false);
   const [currentProfile, setCurrentProfile] = useState<WalletProfile | null>(null);
   const [passphrase, setPassphrase] = useState<string | undefined>(undefined);
@@ -31,12 +44,11 @@ export default function App() {
   const [showSendBtc, setShowSendBtc] = useState<boolean>(false);
   const [showSendAsset, setShowSendAsset] = useState<boolean>(false);
   const [assetSelectionMode, setAssetSelectionMode] = useState<boolean>(false);
-  const [selectionPurpose, setSelectionPurpose] = useState<'send' | 'vault' | null>(null);
   const [selectedAssetKeys, setSelectedAssetKeys] = useState<string[]>([]);
-  type AssetType = 'inscription' | 'rare-sat' | 'bitmap' | 'rune' | 'alkane' | 'unknown';
+  type AssetType = 'inscription' | 'bitmap' | 'rune' | 'unknown';
   const [selectedAssetMeta, setSelectedAssetMeta] = useState<Record<string, { assetType: AssetType; to?: string }>>({});
-  const [showVaultConfirm, setShowVaultConfirm] = useState<boolean>(false);
-  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [showResetConfirm, setShowResetConfirm] = useState<boolean>(false);
+  const [resetConfirmText, setResetConfirmText] = useState<string>('');
 
   // Approval route handling (must not shortcut hooks; only conditional rendering)
   const params = new URLSearchParams(window.location.search);
@@ -48,7 +60,20 @@ export default function App() {
       const bundle = await storage.get<string>('vault');
       if (!mounted) return;
       setHasVault(!!bundle);
-      setLoadingVault(false);
+
+      // Rehydrate from session vault if the popup was re-opened while still unlocked.
+      // This is the key win: the mnemonic string only exists in JS for the
+      // lifetime of this popup instance. When the popup closes, the JS context
+      // is GC'd and the secret lives only in chrome.storage.session (C++ backing).
+      try {
+        const session = await getSessionSecrets();
+        if (session && mounted) {
+          setMnemonic(session.mnemonic);
+          setPassphrase(session.passphrase);
+        }
+      } catch {}
+
+      if (mounted) setLoadingVault(false);
       const profile = await ensureDefaultProfile();
       if (mounted) setCurrentProfile(profile);
     })();
@@ -68,32 +93,30 @@ export default function App() {
     return () => { mounted = false; };
   }, [mnemonic]);
 
-  // Reflect unlocked state to chrome.storage.session for approval popups
+  // Sync session vault when mnemonic changes.
+  // On unlock: storeSessionSecrets was already called by the unlock handler,
+  // so this is just a safety sync.  On lock: clearSessionSecrets is called
+  // by the lock handler, and this effect also fires as a fallback.
   useEffect(() => {
-    try {
-      // @ts-ignore
-      if (typeof chrome !== 'undefined' && chrome?.storage?.session) {
-        chrome.storage.session.set({ unlocked: !!mnemonic });
-      }
-    } catch {}
+    if (!mnemonic) {
+      clearSessionSecrets().catch(() => {});
+    }
+    // Note: we intentionally do NOT store here on every mnemonic change.
+    // Storing is done explicitly at unlock/onboard time to avoid redundant writes.
   }, [mnemonic]);
 
   // Auto-lock on inactivity (default 5 minutes; configurable via settings.autoLockMinutes)
   useEffect(() => {
     let timer: any = null;
-    let disposed = false;
 
     const doLock = () => {
-      setMnemonic('');
-      setPassphrase(undefined);
+      // Clear session vault first (C++ backing store)
+      clearSessionSecrets().catch(() => {});
+      // Overwrite sensitive strings with random garbage before clearing state.
+      setMnemonic((prev) => { if (prev) wipeString(prev.length); return ''; });
+      setPassphrase((prev) => { if (prev) wipeString(prev.length); return undefined; });
       setAddress('');
       setUtxoData([]);
-      try {
-        // @ts-ignore
-        if (typeof chrome !== 'undefined' && chrome?.storage?.session) {
-          chrome.storage.session.set({ unlocked: false });
-        }
-      } catch {}
     };
 
     const schedule = async () => {
@@ -118,7 +141,6 @@ export default function App() {
     schedule();
 
     return () => {
-      disposed = true;
       if (timer) clearTimeout(timer);
       events.forEach((evt) => document.removeEventListener(evt, reset));
     };
@@ -218,7 +240,14 @@ export default function App() {
 
   // Locked or Onboarding minimal views (no header/tabs)
   if (loadingVault) {
-    return <div className="container full-center"><div>Loading…</div></div>;
+    return (
+      <div className="container full-center">
+        <div className="loading-screen">
+          <BrandLogo size={48} />
+          <div className="loading-text">Loading wallet…</div>
+        </div>
+      </div>
+    );
   }
   if (!mnemonic) {
     return (
@@ -226,18 +255,18 @@ export default function App() {
         <div className="section card page-container">
           {showOnboarding ? (
             <Onboarding
-              onReady={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowOnboarding(false); setShowRestore(false); }}
+              onReady={async ({ mnemonic, passphrase }) => { await storeSessionSecrets({ mnemonic, passphrase: passphrase || undefined }); setMnemonic(mnemonic); setPassphrase(passphrase); setShowOnboarding(false); setShowRestore(false); }}
               onCancel={() => setShowOnboarding(false)}
             />
           ) : showRestore ? (
             <Restore
-              onReady={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
+              onReady={async ({ mnemonic, passphrase }) => { await storeSessionSecrets({ mnemonic, passphrase: passphrase || undefined }); setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
               onCancel={() => { setShowRestore(false); }}
             />
           ) : hasVault ? (
             <Unlock
               hasVault={true}
-              onUnlocked={({ mnemonic, passphrase }) => { setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
+              onUnlocked={async ({ mnemonic, passphrase }) => { await storeSessionSecrets({ mnemonic, passphrase: passphrase || undefined }); setMnemonic(mnemonic); setPassphrase(passphrase); setShowRestore(false); }}
               onNewAddress={async () => {
                 const profiles = await getProfiles();
                 const nextIdx = profiles.reduce((m, p) => Math.max(m, p.accountIndex), -1) + 1;
@@ -251,22 +280,25 @@ export default function App() {
               onRestore={() => setShowRestore(true)}
             />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div style={{ textAlign: 'center' }}>
-                <h2 style={{ margin: '0 0 8px 0' }}>Welcome to BitmapWallet</h2>
-                <p style={{ margin: 0, opacity: 0.8, fontSize: 14 }}>Get started by creating a new wallet or restoring an existing one</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 20, animation: 'slideUp 0.4s ease-out' }}>
+              <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+                <BrandLogo size={44} />
+                <div>
+                  <h2 style={{ margin: '0 0 6px 0', fontSize: 22 }}>BitmapWallet</h2>
+                  <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13, lineHeight: 1.5 }}>Secure Taproot wallet for<br/>Ordinals, Bitmaps & more</p>
+                </div>
               </div>
-              <div style={{ display: 'grid', gap: 12 }}>
+              <div style={{ display: 'grid', gap: 10 }}>
                 <button 
                   onClick={() => setShowOnboarding(true)}
-                  style={{ padding: '16px 20px', fontSize: 15 }}
+                  style={{ padding: '14px 20px', fontSize: 15 }}
                 >
                   Create New Wallet
                 </button>
                 <button 
                   className="btn-secondary" 
                   onClick={() => setShowRestore(true)}
-                  style={{ padding: '16px 20px', fontSize: 15 }}
+                  style={{ padding: '14px 20px', fontSize: 15 }}
                 >
                   Restore Existing Wallet
                 </button>
@@ -285,23 +317,7 @@ export default function App() {
         <div className="header">
           <div className="brand">
             <span className="brand-logo" aria-hidden>
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 13 14">
-      <defs>
-        <linearGradient id="innerFill" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#ff993b" />
-          <stop offset="100%" stop-color="#ff7b19" />
-        </linearGradient>
-      </defs>
-
-      <g>
-        <rect x="0" y="0" width="4.5" height="4.5" rx="0.5" fill="url(#innerFill)" />
-        <rect x="5.2" y="0" width="6.5" height="6.5" rx="0.5" fill="url(#innerFill)" />
-        <rect x="0" y="5.2" width="4.5" height="4.5" rx="0.5" fill="url(#innerFill)" />
-        <rect x="5.2" y="7.2" width="3.5" height="3.5" rx="0.5" fill="url(#innerFill)" />
-        <rect x="9.2" y="7.2" width="2.5" height="2.5" rx="0.5" fill="url(#innerFill)" />
-        <rect x="0" y="10.4" width="2.5" height="2.5" rx="0.5" fill="url(#innerFill)" />
-      </g>
-    </svg>
+              <BrandLogo size={26} />
             </span>
             <div>
               <h2>BitmapWallet</h2>
@@ -342,24 +358,15 @@ export default function App() {
             </button>
             <SettingsMenu
               onLock={() => {
-                setMnemonic('');
-                setPassphrase(undefined);
+                clearSessionSecrets().catch(() => {});
+                setMnemonic((prev) => { if (prev) wipeString(prev.length); return ''; });
+                setPassphrase((prev) => { if (prev) wipeString(prev.length); return undefined; });
                 setAddress('');
                 setUtxoData([]);
-                try { // @ts-ignore
-                  if (typeof chrome !== 'undefined' && chrome?.storage?.session) { chrome.storage.session.set({ unlocked: false }); }
-                } catch {}
               }}
               onReset={async () => {
-                await storage.remove('vault');
-                setMnemonic('');
-                setPassphrase(undefined);
-                setAddress('');
-                setUtxoData([]);
-                setHasVault(false);
-                try { // @ts-ignore
-                  if (typeof chrome !== 'undefined' && chrome?.storage?.session) { chrome.storage.session.set({ unlocked: false }); }
-                } catch {}
+                setShowResetConfirm(true);
+                setResetConfirmText('');
               }}
               onAbout={() => setShowAbout(true)}
               onNewAddress={async () => {
@@ -387,9 +394,11 @@ export default function App() {
             passphrase={passphrase}
             accountIndex={currentProfile?.accountIndex ?? 0}
             onProfileChange={(p: WalletProfile) => setCurrentProfile(p)}
+            onWalletStateChange={(ws: WalletState) => setWalletState(ws)}
             onLock={async () => {
-              setMnemonic('');
-              setPassphrase(undefined);
+              await clearSessionSecrets();
+              setMnemonic((prev) => { if (prev) wipeString(prev.length); return ''; });
+              setPassphrase((prev) => { if (prev) wipeString(prev.length); return undefined; });
               setAddress('');
               setUtxoData([]);
             }}
@@ -425,31 +434,14 @@ export default function App() {
       {/* Bottom navigation for primary actions */}
       <BottomNav
         onSendBtc={() => setShowSendBtc(true)}
-        onSendAsset={() => { setSelectionPurpose('send'); setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
-        onAddToVault={() => { setSelectionPurpose('vault'); setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
+        onSendAsset={() => { setAssetSelectionMode(true); setSelectedAssetKeys([]); setSelectedAssetMeta({}); }}
         selectionMode={assetSelectionMode}
         selectionCount={selectedAssetKeys.length}
-        onCancelSelection={() => { setAssetSelectionMode(false); setSelectedAssetKeys([]); setSelectionPurpose(null); }}
+        onCancelSelection={() => { setAssetSelectionMode(false); setSelectedAssetKeys([]); }}
         onContinueSelection={() => {
           if (!selectedAssetKeys.length) return;
           setShowSendAsset(true);
           setAssetSelectionMode(false);
-          setSelectionPurpose(null);
-        }}
-        selectionPurpose={selectionPurpose}
-        onConfirmVaultSelection={async () => {
-          try {
-            setVaultError(null);
-            if (!selectedAssetKeys.length) return;
-            const { hasPasscode, setAssetVaulted } = await import('../utils/vault');
-            if (!(await hasPasscode())) {
-              alert('Set a vault passcode in Settings first.');
-              return;
-            }
-            setShowVaultConfirm(true);
-          } catch (e: any) {
-            setVaultError(e?.message || 'Failed to prepare vault confirmation');
-          }
         }}
       />
       {/* Modals */}
@@ -461,6 +453,7 @@ export default function App() {
           mnemonic={mnemonic}
           passphrase={passphrase}
           accountIndex={currentProfile?.accountIndex ?? 0}
+          walletState={walletState}
         />
       )}
       {showSendAsset && (
@@ -471,29 +464,9 @@ export default function App() {
           mnemonic={mnemonic}
           passphrase={passphrase}
           accountIndex={currentProfile?.accountIndex ?? 0}
+          walletState={walletState}
           initialSelectedOutpoints={selectedAssetKeys}
           initialSelectedAssets={selectedAssetKeys.map(k => ({ outpoint: k, assetType: (selectedAssetMeta[k]?.assetType || 'inscription') as AssetType, to: selectedAssetMeta[k]?.to }))}
-        />
-      )}
-      {showVaultConfirm && (
-        <VaultAuthModal
-          isOpen={showVaultConfirm}
-          title="Confirm Add to Vault"
-          onCancel={() => setShowVaultConfirm(false)}
-          onVerified={async () => {
-            try {
-              const { setAssetVaulted } = await import('../utils/vault');
-              for (const k of selectedAssetKeys) {
-                try { await setAssetVaulted(k, true); } catch {}
-              }
-              setShowVaultConfirm(false);
-              setAssetSelectionMode(false);
-              setSelectionPurpose(null);
-              setSelectedAssetKeys([]);
-            } catch (e) {
-              // best-effort; stay open on catastrophic error
-            }
-          }}
         />
       )}
       {/* Inscribe modal removed */}
@@ -504,9 +477,65 @@ export default function App() {
             <div>Build:</div>
             <code>Browser extension (Manifest V3)</code>
             <div>Security:</div>
-            <code>Local-only keys, password-encrypted vault</code>
+            <code>Local-only keys, password-encrypted storage</code>
             <div>APIs:</div>
             <code>Public mempool/ordinals endpoints</code>
+          </div>
+        </Modal>
+      )}
+      {showResetConfirm && (
+        <Modal title="Reset Wallet" onClose={() => setShowResetConfirm(false)}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ padding: 12, background: 'rgba(231, 76, 60, 0.15)', borderRadius: 8, border: '1px solid rgba(231, 76, 60, 0.4)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4, color: 'var(--err)' }}>This action is irreversible!</div>
+              <div style={{ fontSize: 13, opacity: 0.9 }}>
+                This will permanently delete your encrypted vault and all wallet data. You will only be able to recover your funds if you have backed up your mnemonic phrase.
+              </div>
+            </div>
+            <div style={{ fontSize: 13 }}>Type <strong>RESET</strong> to confirm:</div>
+            <input
+              type="text"
+              placeholder="Type RESET"
+              value={resetConfirmText}
+              onChange={(e) => setResetConfirmText(e.target.value)}
+              autoFocus
+              style={{ textAlign: 'center', fontSize: 15 }}
+            />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="btn-secondary"
+                onClick={() => { setShowResetConfirm(false); setResetConfirmText(''); }}
+                style={{ flex: 1 }}
+              >
+                Cancel
+              </button>
+              <button
+                disabled={resetConfirmText !== 'RESET'}
+                onClick={async () => {
+                  await storage.remove('vault');
+                  await storage.remove('vault_passphrase');
+                  await storage.remove('walletSnapshot');
+                  await storage.remove('profiles');
+                  await clearSessionSecrets();
+                  // Clear HD wallet caches
+                  try { await walletStore.clearAll(); } catch {}
+                  setMnemonic((prev) => { if (prev) wipeString(prev.length); return ''; });
+                  setPassphrase((prev) => { if (prev) wipeString(prev.length); return undefined; });
+                  setAddress('');
+                  setUtxoData([]);
+                  setHasVault(false);
+                  setShowResetConfirm(false);
+                  setResetConfirmText('');
+                }}
+                style={{
+                  flex: 1,
+                  background: resetConfirmText === 'RESET' ? 'var(--err)' : undefined,
+                  opacity: resetConfirmText === 'RESET' ? 1 : 0.5
+                }}
+              >
+                Reset Wallet
+              </button>
+            </div>
           </div>
         </Modal>
       )}

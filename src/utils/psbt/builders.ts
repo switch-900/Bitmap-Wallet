@@ -1,8 +1,9 @@
 import * as bitcoin from 'bitcoinjs-lib';
-import { fetchUtxosByNetwork, fetchOrdinals } from '../api';
+import { fetchUtxosByNetwork } from '../api';
 import { buildPsbt } from './core';
 import { NetworkName, SpendOutput, detectNetworkFromAddress } from './types';
 import { checkUtxoForAssets } from '../utxoFilter';
+import { P2TR_DUST, P2TR_INPUT_VBYTES, P2TR_OUTPUT_VBYTES, TX_OVERHEAD_VBYTES } from '../constants';
 
 // Build a simple self-send PSBT: send `amountSats` back to `address` at `feerate` sats/vB.
 export async function buildSelfSendPsbt(
@@ -40,10 +41,10 @@ export async function buildSelfSendPsbt(
   }
   if (!spendables.length) throw new Error('No spendable UTXOs');
 
-  const DUST = 330; // sats; conservative dust threshold for P2TR
-  const IN_VB = 58; // approximate P2TR keypath input vbytes
-  const OUT_VB = 43; // approximate P2TR output vbytes
-  const BASE_VB = 10; // version+locktime+overheads
+  const DUST = P2TR_DUST;
+  const IN_VB = P2TR_INPUT_VBYTES;
+  const OUT_VB = P2TR_OUTPUT_VBYTES;
+  const BASE_VB = TX_OVERHEAD_VBYTES;
 
   // Greedy selection with iterative fee estimate
   const selected: typeof spendables = [];
@@ -122,10 +123,10 @@ export async function buildSendPsbt(
   }
   if (!spendables.length) throw new Error('No spendable UTXOs');
 
-  const DUST = 330;
-  const IN_VB = 58;
-  const OUT_VB = 43;
-  const BASE_VB = 10;
+  const DUST = P2TR_DUST;
+  const IN_VB = P2TR_INPUT_VBYTES;
+  const OUT_VB = P2TR_OUTPUT_VBYTES;
+  const BASE_VB = TX_OVERHEAD_VBYTES;
 
   const selected: typeof spendables = [];
   let sum = 0; let fee = 0; let outputsCount = 2; // dest + potential change

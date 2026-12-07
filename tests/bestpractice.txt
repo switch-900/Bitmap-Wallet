@@ -1,0 +1,514 @@
+
+Best-Practice Design for an Ordinals-Aware Bitcoin Browser Extension Wallet
+Executive summary
+A high-usability, high-security Ordinals-aware Bitcoin browser extension wallet is best built as a descriptor-first HD wallet with strong UTXO control, pluggable sync backends, and safe inscription rendering. The central design tension is that Ordinals meaning is not enforced by Bitcoin consensus: inscriptions live inside otherwise-normal Bitcoin transactions/UTXOs, so a non-Ordinals-aware wallet can unintentionally spend or fee-burn them. The wallet therefore must treat “inscription-bearing UTXOs” as a first-class asset type and apply strict coin-selection and warning policies. The Ordinals reference docs explicitly warn that ordinals are safe in any wallet only as long as the containing UTXO is not spent; once you send BTC normally, coin selection may spend the ordinal/inscription output or burn it as fees. 
+
+The recommended baseline implementation is:
+
+Keys & accounts: BIP39 seed → HD keys → Taproot receive/change keychains using BIP86; represent account script sets using descriptors (BIP380 + tr() from BIP386), with optional multipath descriptors (BIP389) to unify receive/change. Descriptors are explicitly designed to describe script sets and key derivation paths for export/backup, and are implemented in Bitcoin Core since 0.17; Bitcoin Core’s own descriptor docs show P2TR support via tr(). 
+Discovery: follow gap-limit address discovery (BIP44’s 20-address gap rule) with durable storage of last-used indices so you rarely need expensive rescans. BIP44 also recommends warning users if they try to exceed the gap limit. 
+Chain sync: default to an HTTP indexer backend (Esplora-style) for usability and speed, but expose “bring your own backend” to support privacy/security tiers (user’s own Esplora, Electrum, or Bitcoin Core). Esplora’s API provides address UTXO and transaction history endpoints needed for wallet sync. 
+
+Add an optional “privacy mode” using compact block filters (BIP157/158)—but note that BIP157/158 is a P2P protocol; in a browser you usually need a helper service or a trusted gateway unless you restrict to local-node integrations. BIP157 explains the privacy and DoS problems of BIP37 bloom-filter SPV and motivates deterministic filters served by full nodes. 
+Ordinals awareness: use a two-layer approach:
+(1) Indexer enrichment for day-to-day: poll an Ordinals-aware indexer (e.g., ord server) to label UTXOs with inscriptions via /output/<OUTPOINT> and batch /outputs. 
+
+(2) “Preflight spend safety”: before signing, re-check every input UTXO against an inscription source; if uncertain, block or require explicit override.
+Coin control: default-deny spending of inscription-bearing UTXOs; separate “cardinal” balance from “inscriptions”. The Ordinals docs explain that inscriptions are stored in UTXOs and that transactions must control input/output ordering according to ordinal theory to move individual sats; this makes coin selection and change handling integral to safety. 
+Security model: treat the extension as a hot environment and provide a clear security tiering: hot key mode for small value; PSBT + hardware signer for serious funds. Hardware-wallet guidance in the ecosystem stresses that software wallets are more exposed to malware/online threats and that hardware devices keep keys offline for stronger protection. 
+Extension hardening: enforce Manifest V3 “no remote code” posture; MV3 requires bundling logic locally, and Chrome Web Store policies require extension functionality to be self-contained and forbid remotely hosted code containing logic. Use strict CSP and isolate signing in a privileged background context; guard message passing carefully. 
+The rest of this report breaks down trade-offs, concrete implementation options, checklists, and example schemas/flows across the requested dimensions.
+
+Threat model and security requirements
+Threat model
+An Ordinals-aware extension wallet must defend against at least five adversary classes:
+
+Malicious web content attempting to trick UI, inject requests, or exploit unsafe rendering of inscription content.
+Browser/extension ecosystem threats, including malicious or compromised third‑party extensions and malicious updates (supply chain). Real-world campaigns have abused store-distributed extensions and then pushed malicious updates to track browsing and redirect users. 
+Local malware / hostile host OS, where the attacker can read process memory, tamper with extension storage, or instrument the browser.
+Network adversaries observing traffic to wallet backends or intercepting unsecured communications (especially if any non-HTTPS endpoints exist).
+Backend/indexer compromise: chain indexers or ordinals indexers can misreport UTXO sets or inscription presence, inducing accidental inscription spends.
+Because the wallet runs in a general-purpose browser, it cannot reach the security level of offline signing by default; users should be nudged toward PSBT + hardware signing for high-value accounts. 
+
+Security requirements and concrete recommendations
+Mnemonic/key storage
+
+Store the root secret as a BIP39 mnemonic-derived seed (optionally passphrase) and never keep plaintext seed on disk. BIP39 defines the mnemonic-to-seed process used to build deterministic wallets. 
+Encrypt at rest using modern AEAD (e.g., AES-GCM via WebCrypto) with a per-wallet random salt and per-encryption random IV. WebCrypto defines browser APIs for encryption/decryption and key material handling. 
+Derive encryption keys using a password-based KDF. PBKDF2 is widely supported and is explicitly covered by NIST’s password-based key derivation guidance (SP 800-132), and commonly recommended in security guidance when FIPS-validated implementations matter; if you can afford WASM, consider Add a memory-hard KDF option as an advanced setting. 
+Signing isolation
+
+Keep signing keys inside a privileged extension context and never expose secret material to content scripts. Chrome content scripts run in isolated worlds, but they share DOM with the page and are a common attack surface; only minimal, structured messages should cross contexts. 
+Implement a policy engine in the signing module: “Refuse to sign” unless the transaction passes explicit safety checks (inscription safety, change output checks, fee sanity bounds).
+Encryption and session management
+
+Treat MV3 background service workers as ephemeral: they start and terminate frequently, so unlocked key material should live in memory and be re-derived/re-unlocked as needed; Chrome explicitly notes service workers are ephemeral and recommends using storage as the source of truth rather than globals. 
+Use chrome.storage.session (memory-only) for “unlocked session” state where appropriate; Chrome documentation warns that storage.local and storage.sync should not store confidential data because they are not encrypted, and suggests the session area for sensitive values held only for the browser session. 
+
+(Still encrypt secrets at rest in persistent stores; session storage is for transient state only.)
+Extension-specific risks
+
+Enforce strict CSP. Chrome enforces a minimum CSP for extension pages (script-src 'self' ...; object-src 'self'). Combine this with a no-eval policy and avoid dynamic code paths. 
+Avoid “remote hosted code” entirely; MV3 migration guidance states extensions must bundle code rather than injecting scripts from arbitrary URLs, and Chrome Web Store policies require externally loaded resources to contain no logic. 
+Supply-chain risks
+
+Use a supply-chain hardening framework mindset (SLSA) for “how do we know our shipped artefact matches our intended source and dependencies”, and adopt dependency-locking, provenance, and build integrity controls. SLSA defines progressive assurance levels and focuses on preventing tampering and improving integrity across the software supply chain. 
+For release signing and transparency, consider artifact signing systems (e.g., Sigstore ecosystem tooling); Cosign describes signing artifacts and associating signatures with transparency/integrity workflows (even though it is commonly container-focused, the pattern generalises to “signed releases”). 
+Trade-offs and implementation options
+Fully hot wallet in extension: best UX, highest exposure to host compromise.
+Watch-only extension + external signer (PSBT): best security, but requires hardware/mobile flow and PSBT UX investment (recommended for “vault accounts”).
+Hybrid: default hot wallet for small funds, but allow upgrading an account to external signer without migration (recommended overall).
+Prioritised checklist
+P0 (must ship): encrypted seed vault; strict message boundaries; auto-lock; explicit transaction confirmation UI; dependency pinning; no remote code. 
+P1: optional hardware signing via PSBT; phishing-resistant confirmations (show outputs/fees clearly); backend pinning and TLS-only. 
+P2: reproducible builds / signed releases; multi-backend verification strategies; advanced KDF options.
+Address and derivation strategy
+Recommended derivation model
+Use an HD wallet architecture (BIP32) with a mnemonic seed (BIP39). BIP32 defines hierarchical deterministic wallets and the ability to share partial key material (xpub) without spending capability. 
+
+For Taproot-only single-sig accounts, use BIP86. BIP86 defines key derivation for single-key P2TR outputs using the Taproot internal key. 
+
+Taproot itself is defined by BIP341, with address encoding upgrades via Bech32m (BIP350). 
+
+Descriptors as the canonical account format
+Represent each account as descriptors:
+
+Base descriptor language: BIP380 describes output script descriptors and notes descriptors have been implemented in Bitcoin Core since 0.17. 
+Taproot descriptor: BIP386 defines tr(KEY) and tr(KEY, TREE) descriptors for P2TR scripts, including how the internal key and optional script tree produce the output key. 
+Multipath (receive/change) compactness: BIP389 adds <…;…> multipath steps to unify receive/change descriptor forms. 
+Export/review format for constrained signers: BIP388 defines “wallet policies” as compact, reviewable accounts, designed for limited-memory signing devices and explicit on-screen validation. 
+Bitcoin Core’s descriptor documentation also shows that Core supports tr() for P2TR and explains descriptors as a language to describe sets of scripts and keys used by the wallet. 
+
+Gap limit, discovery, change addresses, address rotation
+Discovery: BIP44 defines the canonical account structure m / purpose' / coin_type' / account' / change / address_index and specifies an address gap limit of 20: once 20 consecutive unused addresses appear, wallet software stops scanning beyond that point; it also recommends warning users if they try to exceed the gap limit. 
+
+Change separation: BIP44 defines change=0 for external (receive) and change=1 for internal (change). 
+
+Rotation: Always generate a fresh receive address by incrementing the external chain index. This improves privacy and avoids address reuse.
+
+Taproot-only vs mixed-script support
+Taproot-only simplifies key types, signing rules, and ordinals compatibility (inscription content is stored in Taproot script-path spends in the reference design). However, some ecosystems still require SegWit v0 or legacy formats for compatibility. The descriptor design in Bitcoin Core supports mixed script types (wpkh, sh, wsh, tr, etc.), so mixed support is feasible while keeping a consistent descriptor framework. 
+
+Comparison table: Taproot-only vs mixed
+
+Dimension	Taproot-only (P2TR everywhere)	Mixed (P2TR + P2WPKH/P2SH/…)
+Implementation complexity	Lower: single primary script type, simpler address handling (Bech32m). 
+Higher: multiple script templates, more signing paths, more testing. 
+Ordinals compatibility	Strong alignment with reference inscriptions stored in Taproot script-path spends. 
+Still possible, but must ensure ordinals-protection works across all script types. 
+Ecosystem compatibility	Potentially weaker where older services/tools lack P2TR support.	Broader compatibility with legacy services and existing user wallets.
+UX clarity	Cleaner “one address type” story.	More confusing address-type choices; needs better UX.
+Privacy	Uniform output type can reduce heuristic leakage in some cases.	Mixed types may add fingerprinting surface.
+
+Prioritised checklist
+P0: descriptor-based single-sig account model; strict receive/change keychains; gap-limit scanning; store last-used indices. 
+P1: support exporting account as a wallet policy (BIP388) and/or descriptor with key origin info; support watch-only descriptors. 
+P2: mixed-script accounts if product requirements demand.
+Example descriptor shapes
+Illustrative (not a mandated standard string format for your product):
+
+text
+Copy
+Receive (BIP86-like P2TR): tr([FINGRPRNT/86'/0'/0']xpub.../0/*)
+Change  (BIP86-like P2TR): tr([FINGRPRNT/86'/0'/0']xpub.../1/*)
+
+Multipath variant (BIP389): tr([FINGRPRNT/86'/0'/0']xpub.../<0;1>/*)
+Descriptors as a concept and tr() are defined in BIP380/BIP386, with multipath extension in BIP389. 
+
+UTXO and Ordinals handling
+Core facts that drive wallet design
+The Ordinals reference documentation explains:
+
+Inscriptions store arbitrary content entirely on-chain, specifically in Taproot script-path spend scripts, benefitting from witness discount economics. 
+They use a two-phase commit/reveal: commit makes a Taproot output committing to the script, reveal spends it to reveal the script and inscription content. 
+Inscription serialization uses envelope pattern OP_FALSE OP_IF … OP_ENDIF wrapping data pushes; envelopes are effectively no-ops and can be combined with other locking scripts. 
+Once created, inscribed sats move like sats under ordinal theory; and to transfer specific sats, transactions must control ordering of inputs/outputs according to ordinal theory. 
+These facts imply: UTXO-level control is mandatory. If you do not explicitly track and protect specific UTXOs, you will lose inscriptions to accidental spending or fees—an outcome the handbook explicitly warns about. 
+
+Tracking model
+Maintain authoritative local state:
+
+UTXO set: (txid, vout) → value, scriptPubKey, confirmation status, addressIndex, labels
+Asset flags: hasInscription, inscriptionIds[], satpoint[], runes/brc20 flags (if supported)
+Spend policy: frozen, spendable, cardinal-only, inscription-only
+The Ordinals API format includes satpoint fields (e.g., txid:vout:offset), and the API can return asset lists for addresses and details for outputs. 
+
+Detecting inscriptions: three approaches
+Approach A: Indexer enrichment (recommended baseline)
+Query an Ordinals-aware indexer for each wallet UTXO:
+
+ord server provides GET /output/<OUTPOINT> returning UTXO info including inscriptions. 
+Batch: POST /outputs accepts an array of outpoints, reducing request overhead. 
+Approach B: Local witness parsing
+Parse transactions and look for the envelope pattern in relevant witness scripts; Ordinals explicitly define the envelope structure and that content is stored in Taproot script-path spends. 
+
+However, ownership tracking still requires following ordinal transfer (FIFO mapping from inputs to outputs), as described in the overview. 
+
+This is expensive and easy to get wrong, especially through edge cases.
+
+Approach C: Hybrid
+Use indexer enrichment for browsing, but re-check inputs with a second indexer and/or local parsing before signing.
+
+Comparison table: local parsing vs indexer enrichment vs hybrid
+
+Dimension	Local parsing	Indexer enrichment	Hybrid
+Trust	Lowest reliance on third parties; but correctness burden is on you.	High reliance on the indexer’s correctness/availability.	Reduced single-point-of-failure; still relies on at least one indexer.
+Complexity	Very high (needs FIFO sat tracking + edge cases). 
+Moderate; depends on stable API and caching. 
+Medium-high; adds reconciliation logic.
+Performance	Heavy unless you run your own full index and cache.	Fast; batch endpoints help. 
+Slightly slower than enrichment but safer at signing time.
+UX risk	Lower “wrong label” risk if correct; higher engineering risk.	Risk of false negatives causing accidental spends.	Best practical risk reduction for consumer wallets.
+
+Coin-control policies to protect inscriptions
+The Ordinals handbook warns that if a wallet later sends BTC normally, it may select the ordinal-bearing UTXO and send the inscription or spend it to fees. 
+
+Therefore implement:
+
+Default freeze: mark all inscription-bearing UTXOs as non-spendable in normal “Send BTC” flow.
+Separate flows: “Send inscription” flow that only selects inscription UTXOs as inputs.
+Change safety: ensure change output never accidentally contains the inscription sat. For inscription sends, create outputs so the inscription is carried to the intended recipient output, and use separate fee-paying inputs where possible.
+No auto-consolidation: restrict any UTXO consolidation to cardinal-only UTXOs (no inscriptions).
+For advanced users, mirror the kind of powerful UTXO transparency/coin control touted by wallets like Sparrow (e.g., explicit input/output diagrams), but gate behind “Advanced Mode.” 
+
+Inscription rendering safety (XSS / malicious content)
+The Ordinals docs note that HTML and SVG inscriptions are sandboxed to prevent references to off-chain content and maintain immutability, using sandboxed iframes and CSP headers. 
+
+For an extension wallet, treat inscription content as hostile:
+
+Render images/media in a restricted viewer.
+If rendering HTML/SVG, do so in a sandboxed iframe with aggressive CSP and no extension API bridge.
+Prefer “view on external explorer” over rendering arbitrary active content inside the extension UI.
+Prioritised checklist
+P0: inscription-aware UTXO flags; default freeze; separate send flows; pre-signing “inscription safety” checks. 
+P1: batch enrichment; multi-indexer verification; explicit advanced coin control UI. 
+P2: optional local parsing research project; deeper sat-range visualisation.
+Example Ordinals API call patterns
+http
+Copy
+# Fetch inscriptions within a specific UTXO (outpoint)
+GET /output/<TXID>:<VOUT>
+Accept: application/json
+
+# Batch fetch multiple outpoints
+POST /outputs
+Accept: application/json
+Content-Type: application/json
+
+[
+  "<TXID1>:0",
+  "<TXID2>:1"
+]
+These endpoints and descriptions are documented in the Ordinals JSON-API guide for ord server. 
+
+Sync and indexing strategy
+The three backend families
+Indexer-driven (HTTP APIs)
+Typical pattern: Esplora/Electrum-style “address → txs/utxos” endpoints.
+
+Esplora defines endpoints for address tx history (/address/:address/txs/chain) and UTXOs (/address/:address/utxo), plus block tip endpoints and fee estimates. 
+Works well for extensions (HTTP fetch, batching, caching) and is easy to implement.
+Risks: privacy leakage (backend learns addresses) and correctness risk (backend can omit or lie).
+
+Compact block filters (BIP157/158 “Neutrino-like”)
+BIP157 describes a light client protocol where full nodes serve deterministic filters and filter headers; it explicitly motivates this as an improvement over BIP37 bloom filters, citing privacy weaknesses and DoS vectors, and explains clients can download full blocks only when filters match. 
+
+BIP158 specifies Golomb-coded set filters, including explicit false positive rates and the exact filter contents for basic filters (scriptPubKeys of outputs and prevout scripts) used by regular wallets. 
+
+Practical constraints for browser extensions:
+
+BIP157 is a P2P protocol; browsers cannot open arbitrary TCP connections, so you often need (a) a local node bridge, or (b) an HTTPS gateway that speaks P2P on the server side.
+Many full nodes do not serve filters by default; Bitcoin Optech notes Bitcoin Core advertises filter support when peerblockfilters and blockfilterindex are enabled (default disabled). 
+
+Bitcoin Core release notes also show blockfilterindex is optional and required for some fast-scan RPC functionality; filters are not constructed by default. 
+Full node (Bitcoin Core RPC)
+Best privacy/correctness when self-hosted. Also integrates naturally with descriptors, scanning, and (if self-hosting) with ordinals indexers.
+
+Bitcoin Core 25.0 notes descriptor rescans can be significantly faster if BIP158 compact block filters exist and -blockfilterindex=1 is enabled, improving operations like importdescriptors and restorewallet. 
+
+This highlights a useful architectural principle: descriptors + filters enable efficient rescanning—valuable for robust recovery flows.
+
+Comparison table: indexer vs filters vs full node
+Dimension	Indexer (Esplora/Electrum)	Compact filters (BIP157/158)	Full node (Bitcoin Core)
+UX latency	Best (fast HTTP responses). 
+Medium (need headers/filters; download blocks on matches). 
+Medium to slow initial setup; fast local thereafter.
+Privacy	Weak by default (backend sees addresses).	Stronger: client can fetch blocks from any source; reduced single-peer knowledge. 
+Strongest when self-hosted.
+Correctness	Backend trust required; can mitigate via multi-backend cross-checking.	Stronger: filter headers allow detecting faulty peers via divergence checks. 
+Strongest (consensus-validated local data).
+Implementation in extension	Straightforward.	Hard in-browser; often needs gateway/local connector.	Needs local RPC connectivity and user setup.
+Operational burden	Low (but depends on service reliability).	Medium (peer discovery, header storage, gateway ops).	High (user runs node).
+
+Caching, batching, and last-used index storage
+A robust extension wallet should aim for:
+
+Durable “source of truth” state: wallets must persist indices (receive/change), last synced tip, and tx/utxo caches.
+Fast restart: store enough data to avoid full rescans (but be able to recover if caches are wiped).
+Practical patterns:
+
+Store lastUsedIndex per keychain; BDK migration notes that migrating wallet data primarily needs the last known address index for each keychain to avoid a full scan and instead just sync forward. 
+Use bounded concurrency and exponential backoff for indexers; Esplora endpoints paginate confirmed transactions. 
+For ordinals enrichment, use batch /outputs requests. 
+Prioritised checklist
+P0: a single reliable HTTP backend with clear failover UX; durable last-used indices; background sync loop with caching. 
+P1: configurable backends; multi-backend cross-check for critical data; optional “connect to local node” mode. 
+P2: compact-filter mode via gateway/local bridge; advanced privacy transport.
+Privacy and UX
+Privacy principles for ordinals wallets
+Avoid address reuse: rotate receive addresses; BIP44’s model assumes sequential indices and provides structure and discovery rules that fit this. 
+Minimise backend leakage: default indexer mode leaks addresses; provide user-configured backends and optional privacy modes.
+Separate “identity surfaces”: do not mix “donation/public address” accounts with private accounts; BIP44 explicitly discusses multiple accounts as separate user identities and discourages creating new accounts without prior account history. 
+UX patterns specific to inscriptions
+Show two balances: “Cardinal BTC” and “Inscriptions/Ordinals”.
+Warnings:
+When user tries to send BTC and selected inputs include inscription UTXOs → hard stop with explanation.
+When user tries to consolidate UTXOs → warn and restrict to cardinal-only.
+“Advanced mode”:
+expose UTXO list, freeze/unfreeze, manual input selection.
+show input/output diagram style (the kind of transparency emphasised by advanced wallets). 
+PSBT UX recommendations
+PSBT is the interoperability bridge for hardware signing and multi-device workflows.
+
+BIP174 defines PSBT as a binary format carrying sufficient information for offline signers, allowing partially signed states. 
+BIP370 defines PSBTv2, allowing inputs/outputs to be added after creation. 
+BIP371 adds Taproot fields for PSBT so Taproot signatures/scripts can be included in PSBTs. 
+UX implications:
+
+Show a “transaction review” screen that is signer-grade: outputs, fee, change detection, and explicit flags for inscription-bearing inputs and any suspicious outputs.
+Allow exporting and importing PSBTs (copy-paste base64, file download, QR) without exposing derivation paths unnecessarily unless needed.
+Performance expectations (practical targets)
+Given MV3 service worker ephemerality, you should engineer for “warm start” performance by caching state and only doing incremental sync, because global variables will not persist across service worker restarts. 
+
+Indexers like Esplora explicitly define paginated endpoints and cacheable block responses, enabling efficient incremental sync. 
+
+Prioritised checklist
+P0: strong receive flow (new address each time), clear balances split, “inscription spend” hard stops. 
+P1: PSBT import/export with clear signer-grade review (Taproot support via PSBT fields). 
+P2: privacy modes and backend configuration wizard.
+Architecture and modules for a browser extension
+Architectural constraints of MV3 extensions
+Service workers are ephemeral; Chrome documents that data won’t persist in globals and recommends using storage APIs as source of truth. 
+Content scripts are isolated but share DOM and are a key attack surface; keep privileged logic out of them. 
+Messaging APIs are the safe bridge between UI/content scripts and the background signing/sync engine. 
+Storage: Chrome documents multiple storage areas and warns that local/sync should not hold confidential data unencrypted. 
+Recommended module map
+Vault module
+Encrypt/decrypt seed; lock/unlock; key derivation.
+Manage session state (locked/unlocked) in memory/session store.
+Descriptor/account module
+Represents accounts as descriptors; derives addresses; stores keychain indices.
+Chain provider adapters
+Esplora adapter (default), Electrum adapter (optional), Bitcoin Core RPC adapter (advanced).
+Ordinals/asset inspector adapter
+ord-compatible endpoints: output, outputs batch; caches results.
+Sync coordinator
+Schedules incremental sync; manages retry/backoff; emits events to UI.
+Coin selection + policy engine
+Implements “cardinal-only”, “inscription-only”, and “explicit override” flows.
+PSBT engine
+Build PSBT, annotate derivation paths, sign (if hot), finalise, broadcast.
+UI components
+Receive, Send BTC, Send inscription, UTXO manager, Settings, Backend config.
+Mermaid architecture diagram
+mermaid
+Copy
+flowchart LR
+  UI[Extension UI: popup/side panel] <--> MSG[Message bus]
+  CS[Content scripts (minimal)] --> MSG
+
+  MSG <--> BG[Background service worker]
+  BG --> VAULT[Vault: encrypted seed + session unlock]
+  BG --> WALLET[Descriptors + address derivation]
+  BG --> POLICY[Coin selection + inscription safety policy]
+  BG --> PSBT[PSBT builder/signer]
+
+  BG --> CHAIN[Chain provider adapters]
+  CHAIN --> ESPLORA[Esplora/HTTP backend]
+  CHAIN --> NODE[Optional local node RPC]
+
+  BG --> ORDIDX[Ordinals asset inspector]
+  ORDIDX --> ORDSRV[ord server / ord indexer]
+
+  BG --> DB[(IndexedDB + chrome.storage)]
+  UI <--> DB
+This separation aligns with Chrome’s security model: privileged logic in extension contexts, and controlled messaging between contexts. 
+
+Storage schema recommendations (IndexedDB + chrome.storage)
+Use chrome.storage for small configuration/state and IndexedDB for structured caches.
+
+Chrome’s storage docs highlight persistence and availability across extension contexts, and warn about confidential data in local/sync unless encrypted. 
+
+Also be mindful that browser storage can be “best effort” in general web contexts; treat caches as rebuildable. 
+
+Sample IndexedDB schema (illustrative)
+
+json
+Copy
+{
+  "dbName": "wallet_db",
+  "version": 3,
+  "stores": {
+    "meta": { "keyPath": "k" },
+    "accounts": { "keyPath": "accountId", "indexes": ["network", "type"] },
+    "keychains": { "keyPath": "keychainId", "indexes": ["accountId", "kind"] },
+    "addresses": { "keyPath": "address", "indexes": ["accountId", "keychainId", "index", "used"] },
+    "utxos": { "keyPath": "outpoint", "indexes": ["accountId", "value", "confirmed", "flags.hasInscription", "flags.frozen"] },
+    "txs": { "keyPath": "txid", "indexes": ["accountId", "height", "timestamp"] },
+    "ordinals": { "keyPath": "outpoint", "indexes": ["inscriptionId"] },
+    "sync_state": { "keyPath": "accountId" }
+  }
+}
+Example cached state JSON structures
+
+json
+Copy
+{
+  "sync_state": {
+    "accountId": "acc_main_0",
+    "chainTip": { "height": 900123, "hash": "..." },
+    "lastFullScanHeight": 880000,
+    "keychains": {
+      "receive": { "nextIndex": 57, "lastUsedIndex": 41 },
+      "change": { "nextIndex": 19, "lastUsedIndex": 12 }
+    }
+  }
+}
+json
+Copy
+{
+  "utxo": {
+    "outpoint": "TXID:1",
+    "value": 546,
+    "scriptPubKey": "0014...",
+    "confirmed": true,
+    "address": "bc1p...",
+    "derivation": { "keychain": "receive", "index": 12 },
+    "flags": {
+      "hasInscription": true,
+      "inscriptionIds": ["...i0"],
+      "satpoint": "TXID:1:0",
+      "frozen": true,
+      "spendPolicy": "inscription-only"
+    }
+  }
+}
+The concept of satpoints and inscription IDs appears in Ordinals API responses, and ordinals are held in UTXOs. 
+
+Example chain backend API patterns
+Esplora-style backend (address tx and UTXO sync):
+
+http
+Copy
+GET /address/:address/utxo
+GET /address/:address/txs/chain
+GET /address/:address/txs/chain/:last_seen_txid
+POST /tx   # broadcast raw tx hex
+GET /fee-estimates
+Esplora’s API defines these endpoints and pagination behaviour. 
+
+Prioritised checklist
+P0: strict module boundaries; vault in background; minimal content scripts; robust storage + migrations. 
+P1: pluggable backend adapters; ordinals enrichment adapter with batching. 
+P2: side-panel UX for persistent wallet UI sessions. 
+Interoperability, standards, and operational roadmap
+Standards and interoperability matrix
+PSBT: BIP174 (base), BIP370 (v2), BIP371 (Taproot fields). 
+Descriptors: BIP380 core language; tr() in BIP386; multipath in BIP389; wallet policy export in BIP388. 
+Compact filters: BIP157/158. 
+Ordinals conventions: envelope format, Taproot script-path storage, commit/reveal, sandboxing guidance. 
+PSBT signing flow pseudocode (illustrative)
+text
+Copy
+function signPsbt(psbt):
+  assert walletUnlocked()
+
+  # 1) Policy preflight
+  inputs = psbt.inputs
+  utxos = lookupUtxos(inputs)
+  if any(utxo.flags.hasInscription for utxo in utxos):
+     if psbt.intent != "send_inscription":
+        reject("Inscription UTXO selected")
+  if feeRateTooHigh(psbt) or outputsSuspicious(psbt):
+     requireUserOverride()
+
+  # 2) Key matching via derivation hints (BIP32 origins in PSBT)
+  for each input in psbt.inputs:
+     origin = input.bip32_derivation_for_pubkey
+     key = deriveKeyFromOrigin(walletRoot, origin)
+
+     # 3) Taproot vs non-taproot signing; include Taproot PSBT fields if present
+     if input.isTaproot:
+        sig = schnorrSignTaproot(input, key)        # requires taproot PSBT fields
+        input.setTaprootKeySig(sig)
+     else:
+        sig = ecdsaSignSegwitOrLegacy(input, key)
+        input.setPartialSig(sig)
+
+  # 4) Return updated PSBT; finaliser/broadcaster can be separate
+  return psbt
+Why these steps matter:
+
+PSBT carries key origin/derivation path information to help signers locate keys; BIP174 specifies BIP32 derivation fields with master fingerprint + path elements. 
+Taproot PSBT fields are defined by BIP371. 
+Backup/restore, migration, and recovery from cache wipe
+Backup/restore
+
+Primary backup is mnemonic seed (BIP39) plus the wallet’s account policy (descriptor / derivation path / network). BIP39 explicitly states the mnemonic seed can be used to generate deterministic wallets using BIP32. 
+For descriptor-centric designs, back up:
+account descriptor(s) or BIP388 policy,
+account index and network,
+optional metadata/labels.
+Recovery from cache wipe
+
+Reconstruct wallet state by:
+re-deriving descriptors from seed,
+performing a gap-limit scan (BIP44) to rediscover used addresses,
+rebuilding UTXO set from backend,
+re-enriching ordinals flags from ordinals indexer. 
+Migration
+
+Store a schema version and migration steps; keep last-used indices to avoid full scans. The “store indices to avoid full scans” pattern is a known practical wallet maintenance technique and is explicitly discussed in BDK migration guidance as “grab last known address index per keychain and sync”. 
+Testing and monitoring
+Security testing checklist (actionable)
+
+Key handling
+Verify plaintext seed is never written to persistent storage (static analysis + runtime tests).
+Verify unlock clears secrets on lock and on idle timeout; handle MV3 worker restarts safely. 
+Transaction correctness
+Unit tests using known BIP vectors where available (e.g., derivation correctness).
+Fuzz coin selection: ensure inscription UTXOs never enter cardinal sends.
+Backend adversary simulation
+Simulate indexer omission attacks (missing UTXO, missing inscription flag).
+Multi-backend disagreement handling (should fail closed for inscription safety).
+UI/renderer hardening
+Attempt XSS payloads via inscription content; ensure sandboxing or non-execution.
+Validate CSP configuration and no remote code loading. 
+Supply chain
+Dependency scanning, lockfile enforcement, and provenance checks (SLSA-style controls). 
+Monitoring
+
+Avoid sending any addresses or txids to analytics by default.
+If crash reporting is used, make it opt-in and redact sensitive fields.
+Roadmap timeline for implementing in an extension
+Phase 1: Secure wallet core (weeks 1–3)
+Vault encryption + unlock/lock; descriptor account model; address derivation; basic receive UI. Aligns with MV3 storage/session realities and descriptor standards. 
+
+Phase 2: Chain sync + transaction send (weeks 4–6)
+Esplora adapter; incremental sync; UTXO set; fees; PSBT building and signing (hot mode). 
+
+Phase 3: Ordinals safety MVP (weeks 7–9)
+Ordinals enrichment (/output, /outputs batch); UTXO freezing; separate inscription vs cardinal balances; blocked coin selection. 
+
+Phase 4: Advanced UX + PSBT interoperability (weeks 10–12)
+PSBT import/export; Taproot PSBT fields; advanced coin control UI; safer confirmation screens. 
+
+Phase 5: Privacy/security tiers (post‑MVP)
+Configurable backends; connect-to-local-node mode; optional compact filter mode via gateway; signed release pipeline and supply-chain hardening. 
+
+Final prioritised “next steps” (do-now list)
+Define your security tiering explicitly: hot account vs PSBT/hardware account; implement the signer as a pluggable interface. 
+Commit to descriptor-first accounts and store {receive/change} lastUsedIndex durably to minimise rescans. 
+Implement Ordinals protection as a policy engine: freeze inscription UTXOs; separate flows; require preflight checks from ordinals indexer before signing. 
+Treat inscription rendering as hostile; use sandboxing or avoid executing HTML/SVG in-wallet, following the Ordinals sandboxing rationale. 
+Lock down extension security posture: MV3 no remote code, strict CSP, minimal content scripts, audited message schemas. 

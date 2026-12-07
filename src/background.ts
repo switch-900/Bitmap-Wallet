@@ -1,18 +1,164 @@
 /// <reference types="chrome" />
 // Background script for BitmapWallet extension
 import { storage } from './utils/storage';
+import './utils/ecc';
 import * as bitcoin from 'bitcoinjs-lib';
 import { pushPsbt as pushPsbtUtil, buildSelfSendPsbt, buildSendPsbt } from './utils/psbt';
-// Bitmap helpers
 import { resolveOutpointInscriptionIds, fetchInscriptionContent, parseBitmapOrParcelContent } from './utils/inscriptions';
 import { getInscriptionFromDb } from './utils/assetDb';
-// Alkanes heuristic from tx hex
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore
-import { analyzeTransaction } from './utils/utxoFilter';
 import { createRequest, awaitDecision, openApprovalWindow, getOriginFromSender, approveRequest, rejectRequest, getRequest } from './background/requestManager';
+import { getAddressUtxosWithFallback, type NetworkName } from './background/providers/providerRouter';
+import { SUSPICIOUS_UTXO_VALUES } from './utils/constants';
+import {
+  walletStore,
+  getSpendableUtxos as hdGetSpendableUtxos,
+  getAllInscriptions as hdGetAllInscriptions,
+  calculateBalances as hdCalculateBalances,
+  selectCoins,
+  type WalletState,
+} from './wallet';
 
 console.log('BitmapWallet background: starting service worker');
+
+/** Helper: build common provider settings from user settings. */
+async function getProviderSettings(): Promise<{ network: NetworkName }> {
+  const settings = (await storage.get<any>('settings')) || {};
+  const net: NetworkName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+  return { network: net };
+}
+
+/**
+ * Load the HD wallet state from the persisted cache.
+ * Returns null if no cached state exists (wallet not yet synced).
+ */
+async function loadHdState(): Promise<WalletState | null> {
+  try {
+    const { network } = await getProviderSettings();
+    const profileId = await storage.get<string>('currentProfileId');
+    const profiles: Array<{ id: string; accountIndex: number }> = (await storage.get('walletProfiles')) || [];
+    const profile = profileId ? profiles.find(p => p.id === profileId) : profiles[0];
+    const accountIndex = profile?.accountIndex ?? 0;
+    const state = await walletStore.load(network, accountIndex);
+    // If the state has no addresses, it hasn't been synced yet
+    if (!state || Object.keys(state.addresses).length === 0) return null;
+    return state;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Get all fresh (unused) receive addresses from the HD state, sorted by
+ * derivation index ascending. Helper used by payment + ordinals address pickers.
+ */
+function getUnusedReceiveAddresses(state: WalletState): Array<{ address: string; index: number }> {
+  return Object.values(state.addresses)
+    .filter(a => a.branch === 'receive' && !a.used)
+    .sort((a, b) => a.derivation.addressIndex - b.derivation.addressIndex)
+    .map(a => ({ address: a.address, index: a.derivation.addressIndex }));
+}
+
+/**
+ * Get the current active payment address — the address that holds (or most recently held) funds.
+ * This is the receive-branch address at `lastUsedReceiveIndex`, NOT the next unused one.
+ * Apps need this to know which address to query for UTXOs and to identify inputs.
+ */
+function getCurrentPaymentAddress(state: WalletState, ordinalsAddress?: string | null): string | null {
+  const lastUsedIdx = state.meta.lastUsedReceiveIndex;
+  // Find the receive address at the lastUsedReceiveIndex (the one with activity)
+  const atIndex = Object.values(state.addresses)
+    .filter(a => a.branch === 'receive' && a.derivation.addressIndex === lastUsedIdx)
+    [0];
+  if (atIndex && atIndex.address !== ordinalsAddress) return atIndex.address;
+  // If that address is the ordinals address, find the nearest used receive address
+  const usedReceive = Object.values(state.addresses)
+    .filter(a => a.branch === 'receive' && a.used && a.address !== ordinalsAddress)
+    .sort((a, b) => b.derivation.addressIndex - a.derivation.addressIndex);
+  if (usedReceive.length > 0) return usedReceive[0].address;
+  // Fallback: any receive address
+  return atIndex?.address ?? null;
+}
+
+/**
+ * Get the next fresh (unused) receive address from the HD wallet state.
+ * Used for receiving NEW payments (not for identifying current funding address).
+ */
+function getFreshReceiveFromState(state: WalletState, ordinalsAddress?: string | null): string | null {
+  const unused = getUnusedReceiveAddresses(state);
+  // Skip the ordinals-reserved address
+  const filtered = ordinalsAddress ? unused.filter(a => a.address !== ordinalsAddress) : unused;
+  const targetIndex = state.meta.lastUsedReceiveIndex + 1;
+  const exact = filtered.find(a => a.index === targetIndex);
+  return exact?.address ?? filtered[0]?.address ?? unused[0]?.address ?? null;
+}
+
+/**
+ * Get a fresh receive address designated for receiving inscriptions/ordinals.
+ * Uses the *next* unused receive address after the payment address so the
+ * two never collide.
+ */
+function getFreshOrdinalsFromState(state: WalletState, paymentAddress?: string | null): string | null {
+  const unused = getUnusedReceiveAddresses(state);
+  // Skip the payment-reserved address
+  const filtered = paymentAddress ? unused.filter(a => a.address !== paymentAddress) : unused;
+  // Pick the lowest unused that isn't the payment address; prefer the one right after payment
+  const paymentRecord = paymentAddress
+    ? Object.values(state.addresses).find(a => a.address === paymentAddress)
+    : null;
+  if (paymentRecord) {
+    const afterPayment = filtered.find(a => a.index > paymentRecord.derivation.addressIndex);
+    if (afterPayment) return afterPayment.address;
+  }
+  return filtered[0]?.address ?? unused[0]?.address ?? null;
+}
+
+/**
+ * Get the next fresh (unused) change address from the HD wallet state.
+ */
+function getFreshChangeFromState(state: WalletState): string | null {
+  const targetIndex = state.meta.lastUsedChangeIndex + 1;
+  const addrs = Object.values(state.addresses)
+    .filter(a => a.branch === 'change' && !a.used)
+    .sort((a, b) => a.derivation.addressIndex - b.derivation.addressIndex);
+  const exact = addrs.find(a => a.derivation.addressIndex === targetIndex);
+  return exact?.address ?? addrs[0]?.address ?? null;
+}
+
+/**
+ * After a transaction is broadcast, rotate both payment and ordinals addresses
+ * to the next fresh receive addresses so nothing is reused.
+ */
+async function rotateCurrentAddress(): Promise<void> {
+  try {
+    const hdState = await loadHdState();
+    if (!hdState) return;
+    // Only rotate payment address if the current one has been used on-chain
+    const currentAddr = await storage.get<string>('currentAddress');
+    const currentRec = currentAddr ? hdState.addresses[currentAddr] : null;
+    const currentStillFresh = currentRec && currentRec.branch === 'receive' && !currentRec.used;
+    if (!currentStillFresh) {
+      const currentOrdinals = await storage.get<string>('currentOrdinalsAddress');
+      const freshPayment = getFreshReceiveFromState(hdState, currentOrdinals);
+      if (freshPayment) {
+        await storage.set('currentAddress', freshPayment);
+      }
+    }
+    // Only rotate ordinals address if the current one has been used on-chain
+    const currentOrd = await storage.get<string>('currentOrdinalsAddress');
+    const currentOrdRec = currentOrd ? hdState.addresses[currentOrd] : null;
+    const ordStillFresh = currentOrdRec && currentOrdRec.branch === 'receive' && !currentOrdRec.used;
+    if (!ordStillFresh) {
+      const payAddr = await storage.get<string>('currentAddress');
+      const freshOrdinals = getFreshOrdinalsFromState(hdState, payAddr);
+      if (freshOrdinals) {
+        await storage.set('currentOrdinalsAddress', freshOrdinals);
+      }
+    }
+  } catch {
+    // non-critical — don't fail the transaction
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   console.log('BitmapWallet extension installed.');
 });
@@ -32,28 +178,33 @@ async function refreshWalletSnapshot(reason: string = 'periodic') {
     lastSnapshotAt = now;
     const addr = await storage.get<string>('currentAddress');
     if (!addr) return;
-    const settings = (await storage.get<any>('settings')) || {};
-    const net = settings.network === 'testnet' ? 'testnet' : 'mainnet';
-    const base = net === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-    const res = await fetch(`${base}/api/address/${addr}/utxo`);
-    if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
-    const utxos: Array<any> = await res.json();
-    // Enrich with inscriptions info on mainnet only
+    const providerSettings = await getProviderSettings();
+    const net = providerSettings.network;
+
+    const utxos: Array<any> = await getAddressUtxosWithFallback(addr, providerSettings);
+
+    // Enrich inscriptions lightly if provider didn't include them (avoid hammering ordinals.com)
     const enriched: Array<any> = [];
+    const MAX_ENRICH = 40;
+    let enrichedCount = 0;
     for (const u of utxos) {
-      if (net === 'mainnet') {
+      const hasInscriptions = Array.isArray((u as any)?.inscriptions) && (u as any).inscriptions.length > 0;
+      if (net === 'mainnet' && !hasInscriptions && enrichedCount < MAX_ENRICH) {
         try {
           const outpoint = `${u.txid}:${u.vout}`;
           const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
           if (o.ok) {
             const data = await o.json().catch(() => ({}));
-            const inscriptions = Array.isArray(data?.inscriptions) ? data.inscriptions : [];
+            const inscriptions = Array.isArray((data as any)?.inscriptions) ? (data as any).inscriptions : [];
             enriched.push({ ...u, inscriptions });
+            enrichedCount++;
             continue;
           }
-        } catch {}
+        } catch {
+          // ignore per-utxo enrichment
+        }
       }
-      enriched.push({ ...u, inscriptions: [] });
+      enriched.push({ ...u, inscriptions: Array.isArray((u as any)?.inscriptions) ? (u as any).inscriptions : [] });
     }
     await storage.set('walletSnapshot', { address: addr, network: net, updatedAt: Date.now(), utxos: enriched, reason });
     if (typeof lastBlockHeight === 'number') {
@@ -64,13 +215,24 @@ async function refreshWalletSnapshot(reason: string = 'periodic') {
   }
 }
 
-function connectBlocksWebSocket() {
+async function connectBlocksWebSocket() {
   // Close existing
   try { blocksWs?.close(); } catch {}
   blocksWs = null;
   
+  // Prefer mempool.space WebSocket; Blockstream endpoint returns 404 and spams console.
+  let network: NetworkName = 'mainnet';
   try {
-    const ws = new WebSocket('wss://mempool.space/api/v1/ws');
+    const providerSettings = await getProviderSettings();
+    network = providerSettings.network;
+  } catch {}
+
+  const wsUrl = network === 'testnet'
+    ? 'wss://mempool.space/testnet/api/v1/ws'
+    : 'wss://mempool.space/api/v1/ws';
+  
+  try {
+    const ws = new WebSocket(wsUrl);
     blocksWs = ws;
     
     ws.onopen = () => {
@@ -92,8 +254,7 @@ function connectBlocksWebSocket() {
       refreshWalletSnapshot('block');
     };
     
-    ws.onerror = (error) => {
-      console.warn('[WebSocket] Connection error:', error);
+    ws.onerror = () => {
       // Exponential backoff retry
       const delay = Math.min(1000 * Math.pow(2, wsReconnectAttempts), MAX_RECONNECT_DELAY);
       wsReconnectAttempts++;
@@ -150,9 +311,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (!events.length) return;
   chrome.tabs.query({}, (tabs) => {
     for (const t of tabs) {
+      if (t.id == null) continue;
       for (const ev of events) {
         try {
-          chrome.tabs.sendMessage(t.id!, { channel: 'bitmapwallet', type: 'BITMAP_WALLET_EVENT', event: ev.event, data: ev.data });
+          chrome.tabs.sendMessage(t.id, { channel: 'bitmapwallet', type: 'BITMAP_WALLET_EVENT', event: ev.event, data: ev.data }, () => {
+            // Consume runtime.lastError to suppress "Receiving end does not exist"
+            // for tabs that don't have the content script injected.
+            void chrome.runtime.lastError;
+          });
         } catch { /* ignore */ }
       }
     }
@@ -172,11 +338,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     
     (async () => {
       try {
+        // Sensitive actions require origin authorization
+        const SENSITIVE_BTCAPI_ACTIONS = new Set([
+          'push', 'broadcastTransaction', 'pushPackage',
+          'inscribeBuild', 'inscribe/build',
+        ]);
+        if (SENSITIVE_BTCAPI_ACTIONS.has(action)) {
+          const origin = getOriginFromSender(sender);
+          const approved = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+          if (!approved[origin]) {
+            sendResponse({ success: false, error: 'Unauthorized. Call connect() first.' });
+            return;
+          }
+        }
         const result = await btcapi.handleBtcapiMessage(action, data, tabId);
         sendResponse({ success: true, data: result });
       } catch (error: any) {
-        console.error('[btcapi] Error:', error);
-        sendResponse({ success: false, error: error.message, stack: error.stack });
+        sendResponse({ success: false, error: error.message });
       }
     })();
     
@@ -229,6 +407,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           return { txid, vout, value: val, scriptHex: script.toString('hex'), address };
         });
 
+        // Collect wallet's own addresses so the popup can label change outputs
+        let ownAddresses: string[] = [];
+        try {
+          const hdState = await loadHdState();
+          if (hdState) {
+            ownAddresses = Object.values(hdState.addresses).map(a => a.address);
+          }
+        } catch {}
+
+        // Compute vsize estimate for fee-rate display
+        let vsize: number | undefined;
+        try {
+          // Estimate: each P2TR input ≈ 57.5 vB, each output ≈ 43 vB, overhead ≈ 10.5 vB
+          vsize = Math.ceil(10.5 + inputs.length * 57.5 + outputs.length * 43);
+        } catch {}
+
         // Build a friendly decoded object (avoid Buffer objects)
         const decoded = {
           tx: {
@@ -238,7 +432,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             outputs: outputs.map(o => ({ value: o.value, scriptHex: o.scriptHex, address: o.address })),
           },
         };
-        sendResponse({ result: { outputs, totalOut, totalIn, fee, inputs, decoded } });
+        sendResponse({ result: { outputs, totalOut, totalIn, fee, inputs, decoded, ownAddresses, vsize } });
       } catch (e: any) {
         sendResponse({ error: { code: -32000, message: e?.message || 'summarizePsbt failed' } });
       }
@@ -265,7 +459,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (useDirectResponse) {
         try { sendResponse(payload); } catch { /* no-op */ }
       } else {
-        chrome.tabs.sendMessage(tabId!, { channel: 'bitmapwallet', type: 'BITMAP_WALLET_RESPONSE', id: reqId, ...payload });
+        chrome.tabs.sendMessage(tabId!, { channel: 'bitmapwallet', type: 'BITMAP_WALLET_RESPONSE', id: reqId, ...payload }, () => {
+          // Consume runtime.lastError to suppress "Receiving end does not exist" when
+          // the tab has navigated away or closed before the response arrived.
+          void chrome.runtime.lastError;
+        });
+        // Close the sendResponse message channel so Chrome doesn't log
+        // "message channel closed before a response was received".
+        // Send a bare ack (no result/error) so the content-script callback ignores it.
+        try { sendResponse({ _ack: true } as any); } catch { /* port already closed */ }
       }
     };
 
@@ -279,17 +481,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           case 'getFeeRate': {
             try {
               const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/v1/fees/recommended`);
-              if (!res.ok) throw new Error(`Failed to fetch fees (${res.status})`);
-              const fees = await res.json();
+              const network = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+              const feeData = await btcapi.getFeeRates(network);
               // Normalize keys to expected output
               const result = {
-                fastestFee: Number(fees.fastestFee) || 0,
-                halfHourFee: Number(fees.halfHourFee) || 0,
-                hourFee: Number(fees.hourFee) || 0,
-                economyFee: Number(fees.economyFee) || 0,
-                minimumFee: Number(fees.minimumFee) || 0,
+                fastestFee: Number(feeData.fastestFee) || 0,
+                halfHourFee: Number(feeData.halfHourFee) || 0,
+                hourFee: Number(feeData.hourFee) || 0,
+                economyFee: Number(feeData.economyFee) || 0,
+                minimumFee: Number(feeData.minimumFee) || 0,
               };
               const target: string | undefined = params?.target && String(params.target);
               if (target) {
@@ -327,26 +527,137 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 await awaitDecision(rid);
                 approved[origin] = true;
                 await storage.set('approvedOrigins', approved);
-              } catch (e) {
+              } catch {
                 respond({ error: { code: 4001, message: 'User rejected the request.' } });
                 return;
               }
             }
-            const addr = await storage.get<string>('currentAddress');
-            respond({ result: addr ? [addr] : [] });
+            // Use HD-derived current payment address (holds funds), fallback to cached
+            const hdStateRA = await loadHdState();
+            const currentOrdRA = await storage.get<string>('currentOrdinalsAddress');
+            let addrRA = hdStateRA ? getCurrentPaymentAddress(hdStateRA, currentOrdRA) : null;
+            if (!addrRA) addrRA = await storage.get<string>('currentAddress');
+            respond({ result: addrRA ? [addrRA] : [] });
             break;
           }
           case 'getAddress': {
-            const addr = await storage.get<string>('currentAddress');
+            const origin = getOriginFromSender(sender);
+            const approved = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approved[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            // Return the address that currently holds funds (lastUsedReceiveIndex),
+            // NOT a fresh unused one. Apps query UTXOs at this address.
+            const hdStateAddr = await loadHdState();
+            const currentOrd = await storage.get<string>('currentOrdinalsAddress');
+            let addr = hdStateAddr ? getCurrentPaymentAddress(hdStateAddr, currentOrd) : null;
+            if (!addr) addr = await storage.get<string>('currentAddress');
             respond({ result: addr || '' });
             break;
           }
+          case 'getPaymentAddress': {
+            // Return the address that currently holds funds (for UTXO queries + signing)
+            const originPA = getOriginFromSender(sender);
+            const approvedPA = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedPA[originPA]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            const hdStatePA = await loadHdState();
+            const currentOrdPA = await storage.get<string>('currentOrdinalsAddress');
+            let addrPA = hdStatePA ? getCurrentPaymentAddress(hdStatePA, currentOrdPA) : null;
+            if (!addrPA) addrPA = await storage.get<string>('currentAddress');
+            respond({ result: addrPA || '' });
+            break;
+          }
+          case 'getOrdinalsAddress': {
+            // Return a fresh address designated for receiving inscriptions/ordinals
+            const originOA = getOriginFromSender(sender);
+            const approvedOA = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedOA[originOA]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            const hdStateOA = await loadHdState();
+            if (hdStateOA) {
+              // Return the stored ordinals address if it's still a valid unused receive address;
+              // only rotate when it has been used on-chain or doesn't exist yet.
+              const existingOrd = await storage.get<string>('currentOrdinalsAddress');
+              const existingOrdRec = existingOrd ? hdStateOA.addresses[existingOrd] : null;
+              const ordStillFresh = existingOrdRec && existingOrdRec.branch === 'receive' && !existingOrdRec.used;
+              if (ordStillFresh) {
+                respond({ result: existingOrd! });
+              } else {
+                const currentPay = await storage.get<string>('currentAddress');
+                let ordAddr = getFreshOrdinalsFromState(hdStateOA, currentPay);
+                if (ordAddr) {
+                  await storage.set('currentOrdinalsAddress', ordAddr);
+                  respond({ result: ordAddr });
+                } else {
+                  respond({ result: currentPay || '' });
+                }
+              }
+            } else {
+              const fallback = await storage.get<string>('currentOrdinalsAddress')
+                || await storage.get<string>('currentAddress');
+              respond({ result: fallback || '' });
+            }
+            break;
+          }
+          case 'getNewAddress': {
+            // Return a fresh unused receive-branch address.
+            // DApps call this to get a new address for receiving payments.
+            const originNA = getOriginFromSender(sender);
+            const approvedNA = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedNA[originNA]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            const hdStateNA = await loadHdState();
+            if (!hdStateNA) {
+              respond({ error: { code: -32000, message: 'HD wallet not synced. Use getAddress() as fallback.' } });
+              break;
+            }
+            // Return a fresh receive address (branch 0) that hasn't been used on-chain.
+            // Skip the current payment and ordinals addresses so they don't collide.
+            const currentOrdNA = await storage.get<string>('currentOrdinalsAddress');
+            const freshNA = getFreshReceiveFromState(hdStateNA, currentOrdNA);
+            if (!freshNA) {
+              const fallbackAddr = await storage.get<string>('currentAddress');
+              respond({ result: fallbackAddr || '' });
+              break;
+            }
+            // Mark this address as used so the next call returns a different one
+            const freshNARecord = hdStateNA.addresses[freshNA];
+            if (freshNARecord) {
+              freshNARecord.used = true;
+              if (freshNARecord.derivation.addressIndex > hdStateNA.meta.lastUsedReceiveIndex) {
+                hdStateNA.meta.lastUsedReceiveIndex = freshNARecord.derivation.addressIndex;
+              }
+              try { await walletStore.saveMeta(hdStateNA); } catch { /* best-effort */ }
+            }
+            respond({ result: freshNA });
+            break;
+          }
           case 'getPublicKey': {
+            const origin = getOriginFromSender(sender);
+            const approved = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approved[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             const x = await storage.get<string>('currentXOnly');
             respond({ result: x || '' });
             break;
           }
           case 'getAccounts': {
+            const origin = getOriginFromSender(sender);
+            const approved = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approved[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             const map = (await storage.get<Record<string, string>>('profileAddresses')) || {};
             const list = Object.values(map);
             const curr = await storage.get<string>('currentAddress');
@@ -356,16 +667,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'getBalance': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: 0 }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
-              const utxos: Array<{ value: number; status?: { confirmed?: boolean } }> = await res.json();
-              const confirmed = utxos.filter(u => u?.status?.confirmed);
-              const sum = confirmed.reduce((n, u) => n + (u.value || 0), 0);
-              respond({ result: sum });
+              // HD-aware: read from wallet state cache for full multi-address balance
+              const hdState = await loadHdState();
+              if (hdState) {
+                const balances = hdCalculateBalances(hdState.utxos);
+                // If caller requests detailed balances, return object; otherwise return spendable total
+                if (params?.detailed) {
+                  respond({ result: balances });
+                } else {
+                  respond({ result: balances.confirmed + balances.pending });
+                }
+              } else {
+                // Fallback: no HD state yet, query single address
+                const addr = await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: 0 }); break; }
+                const providerSettings = await getProviderSettings();
+                const utxos: Array<{ value: number; status?: { confirmed?: boolean } }> = await getAddressUtxosWithFallback(addr, providerSettings) as any;
+                const confirmed = utxos.filter(u => u?.status?.confirmed);
+                const sum = confirmed.reduce((n, u) => n + (u.value || 0), 0);
+                respond({ result: sum });
+              }
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getBalance failed' } });
             }
@@ -388,14 +709,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               approved[origin] = true;
               await storage.set('approvedOrigins', approved);
               respond({ result: true });
-            } catch (e) {
+            } catch {
               respond({ error: { code: 4001, message: 'User rejected the request.' } });
             }
             break;
           }
           case 'signMessage': {
             const origin = getOriginFromSender(sender);
-            const rid = createRequest(origin, 'signMessage', { message: params?.message });
+            const approvedSM = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSM[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            // Normalize: accept string or { message } object
+            const rawMsg = params?.message ?? params?.msg ?? params;
+            const msgString = typeof rawMsg === 'string' ? rawMsg : (rawMsg?.message ?? rawMsg?.msg ?? String(rawMsg));
+            const rid = createRequest(origin, 'signMessage', { message: msgString });
             openApprovalWindow(rid);
             try {
               const sig = await awaitDecision<string>(rid);
@@ -407,6 +736,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'signPsbt': {
             const origin = getOriginFromSender(sender);
+            const approvedSP = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSP[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             const rid = createRequest(origin, 'signPsbt', { psbt: params?.psbt });
             openApprovalWindow(rid);
             try {
@@ -419,6 +753,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'signAndPushPsbt': {
             const origin = getOriginFromSender(sender);
+            const approvedSAP = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSAP[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             const rid = createRequest(origin, 'signAndPushPsbt', { psbt: params?.psbt });
             openApprovalWindow(rid);
             try {
@@ -431,6 +770,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'signPsbts': {
             const origin = getOriginFromSender(sender);
+            const approvedSPs = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSPs[origin]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             const rid = createRequest(origin, 'signPsbts', { psbtHexs: params?.psbtHexs, options: params?.options });
             openApprovalWindow(rid);
             try {
@@ -442,6 +786,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             break;
           }
           case 'pushPsbt': {
+            // Require origin authorization for broadcasting
+            const originPP = getOriginFromSender(sender);
+            const approvedPP = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedPP[originPP]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             try {
               const payload = params?.psbt;
               if (typeof payload !== 'string') throw new Error('Missing psbt');
@@ -465,15 +816,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             break;
           }
           case 'pushTx': {
+            // Require origin authorization for broadcasting
+            const originPT = getOriginFromSender(sender);
+            const approvedPT = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedPT[originPT]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
             try {
               const hex = params?.hex;
               if (typeof hex !== 'string') throw new Error('Missing hex');
               const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/tx`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: hex });
-              if (!res.ok) throw new Error(`Broadcast failed: ${res.status}`);
-              const txid = await res.text();
-              respond({ result: { txid } });
+              const network = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+              const pushResult = await btcapi.push(hex, network);
+              respond({ result: { txid: pushResult.txid } });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'pushTx failed' } });
             }
@@ -512,6 +868,127 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
             break;
           }
+          case 'sendBitcoin': {
+            // High-level send: build PSBT → approve → sign → broadcast
+            const originSB = getOriginFromSender(sender);
+            const approvedSB = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSB[originSB]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            try {
+              const toAddress: string = params?.toAddress;
+              const amountSats: number = typeof params?.amountSats === 'number' ? params.amountSats : 0;
+              const feerate: number = typeof params?.feerate === 'number' ? params.feerate : 1;
+              if (!toAddress) throw new Error('Missing toAddress');
+              if (!amountSats || amountSats <= 0) throw new Error('Invalid amountSats');
+              const settings = (await storage.get<any>('settings')) || {};
+              const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+              // Build unsigned PSBT using HD coin selection or single-address fallback
+              const hdState = await loadHdState();
+              let psbt: bitcoin.Psbt;
+              if (hdState) {
+                const net = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+                psbt = new bitcoin.Psbt({ network: net });
+                const sel = selectCoins(hdState, { targetAmount: amountSats, feeRate: feerate });
+                for (const inp of sel.inputs) {
+                  const utxo = hdState.utxos[`${inp.txid}:${inp.vout}`];
+                  if (!utxo) throw new Error('UTXO lookup failed');
+                  const script = Buffer.from(bitcoin.address.toOutputScript(utxo.address, net));
+                  psbt.addInput({ hash: inp.txid, index: inp.vout, witnessUtxo: { script, value: utxo.value } });
+                }
+                psbt.addOutput({ address: toAddress, value: amountSats });
+                if (sel.change > 0) {
+                  // Change goes to a fresh (unused) change address — never reuse
+                  const changeAddr = getFreshChangeFromState(hdState) || Object.values(hdState.addresses)[0]?.address;
+                  if (changeAddr) psbt.addOutput({ address: changeAddr, value: sel.change });
+                }
+              } else {
+                const from = await storage.get<string>('currentAddress');
+                if (!from) throw new Error('No wallet address');
+                psbt = await buildSendPsbt(from, toAddress, amountSats, feerate, netName);
+              }
+              // Route through approval
+              const rid = createRequest(originSB, 'sendBitcoin', { psbt: psbt.toBase64(), toAddress, amountSats });
+              openApprovalWindow(rid);
+              const result = await awaitDecision<{ txid: string; hex: string }>(rid);
+              // Rotate the current receive address after successful send
+              await rotateCurrentAddress();
+              respond({ result });
+            } catch (e: any) {
+              const code = e?.message?.includes('rejected') ? 4001 : -32000;
+              respond({ error: { code, message: e?.message || 'sendBitcoin failed' } });
+            }
+            break;
+          }
+          case 'sendInscription': {
+            // High-level inscription transfer: build PSBT → approve → sign → broadcast
+            const originSI = getOriginFromSender(sender);
+            const approvedSI = (await storage.get<Record<string, boolean>>('approvedOrigins')) || {};
+            if (!useDirectResponse && !approvedSI[originSI]) {
+              respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
+              break;
+            }
+            try {
+              const toAddress: string = params?.toAddress;
+              const inscriptionId: string = params?.inscriptionId;
+              const feerate: number = typeof params?.feerate === 'number' ? params.feerate : 1;
+              if (!toAddress) throw new Error('Missing toAddress');
+              if (!inscriptionId) throw new Error('Missing inscriptionId');
+              const settings = (await storage.get<any>('settings')) || {};
+              const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+              const net = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+              // Find the UTXO holding this inscription
+              const hdState = await loadHdState();
+              let inscriptionUtxo: { txid: string; vout: number; value: number; address: string } | null = null;
+              if (hdState) {
+                for (const [outpoint, assetRec] of Object.entries(hdState.assets)) {
+                  if (assetRec.inscriptions.some((i: any) => i.inscriptionId === inscriptionId)) {
+                    const utxo = hdState.utxos[outpoint];
+                    if (utxo) { inscriptionUtxo = { txid: utxo.txid, vout: utxo.vout, value: utxo.value, address: utxo.address }; break; }
+                  }
+                }
+              }
+              if (!inscriptionUtxo) throw new Error('Inscription not found in wallet');
+              const psbt = new bitcoin.Psbt({ network: net });
+              // Add inscription UTXO as first input
+              const inscScript = Buffer.from(bitcoin.address.toOutputScript(inscriptionUtxo.address, net));
+              psbt.addInput({ hash: inscriptionUtxo.txid, index: inscriptionUtxo.vout, witnessUtxo: { script: inscScript, value: inscriptionUtxo.value } });
+              // Inscription output: send inscription value to recipient (at least 546 sats)
+              const inscOutputValue = Math.max(inscriptionUtxo.value, 546);
+              psbt.addOutput({ address: toAddress, value: inscOutputValue });
+              // Add fee funding from cardinal UTXOs
+              if (hdState) {
+                const feeEstimate = Math.ceil((68 + 43 * 2 + 11) * feerate); // approx 1-in 2-out P2TR
+                const extraNeeded = Math.max(0, feeEstimate - (inscriptionUtxo.value - inscOutputValue));
+                if (extraNeeded > 0) {
+                  const sel = selectCoins(hdState, { targetAmount: extraNeeded, feeRate: feerate, hasDestinationOutput: false, extraOutputCount: 1 });
+                  for (const inp of sel.inputs) {
+                    const utxo = hdState.utxos[`${inp.txid}:${inp.vout}`];
+                    if (!utxo) continue;
+                    const sc = Buffer.from(bitcoin.address.toOutputScript(utxo.address, net));
+                    psbt.addInput({ hash: inp.txid, index: inp.vout, witnessUtxo: { script: sc, value: utxo.value } });
+                  }
+                  if (sel.change > 0) {
+                    // Change goes to a fresh (unused) change address — never reuse
+                    const changeAddr = getFreshChangeFromState(hdState) || Object.values(hdState.addresses)[0]?.address;
+                    if (changeAddr) psbt.addOutput({ address: changeAddr, value: sel.change });
+                  }
+                }
+              }
+              // Route through approval
+              const rid = createRequest(originSI, 'sendInscription', { psbt: psbt.toBase64(), toAddress, inscriptionId });
+              openApprovalWindow(rid);
+              const result = await awaitDecision<{ txid: string; hex: string }>(rid);
+              // Rotate the current receive address after successful send
+              await rotateCurrentAddress();
+              respond({ result });
+            } catch (e: any) {
+              const code = e?.message?.includes('rejected') ? 4001 : -32000;
+              respond({ error: { code, message: e?.message || 'sendInscription failed' } });
+            }
+            break;
+          }
           case 'summarizePsbt': {
             try {
               const payload = params?.psbt;
@@ -543,16 +1020,64 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             }
             break;
           }
+          case 'getTransaction': {
+            try {
+              const txid = params?.txid as string;
+              if (!txid) { respond({ error: { code: -32602, message: 'Missing txid' } }); break; }
+              const network = params?.network || (await storage.get<any>('settings'))?.network || 'mainnet';
+              const result = await btcapi.getTransaction(txid, network);
+              respond({ result });
+            } catch (e: any) {
+              respond({ error: { code: -32000, message: e?.message || 'getTransaction failed' } });
+            }
+            break;
+          }
+          case 'getTransactionHex': {
+            try {
+              const txid = params?.txid as string;
+              if (!txid) { respond({ error: { code: -32602, message: 'Missing txid' } }); break; }
+              const network = params?.network || (await storage.get<any>('settings'))?.network || 'mainnet';
+              const result = await btcapi.getTransactionHex(txid, network);
+              respond({ result });
+            } catch (e: any) {
+              respond({ error: { code: -32000, message: e?.message || 'getTransactionHex failed' } });
+            }
+            break;
+          }
+          case 'broadcastTransaction': {
+            try {
+              const txHex = params?.txHex as string;
+              if (!txHex) { respond({ error: { code: -32602, message: 'Missing txHex' } }); break; }
+              const network = params?.network || (await storage.get<any>('settings'))?.network || 'mainnet';
+              const result = await btcapi.broadcastTransaction(txHex, network);
+              respond({ result });
+            } catch (e: any) {
+              respond({ error: { code: -32000, message: e?.message || 'broadcastTransaction failed' } });
+            }
+            break;
+          }
           case 'getUtxos': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
-              const utxos = await res.json();
-              respond({ result: utxos });
+              // HD-aware: return all UTXOs across all addresses
+              const hdState = await loadHdState();
+              if (hdState) {
+                const allUtxos = Object.values(hdState.utxos).map(u => ({
+                  txid: u.txid,
+                  vout: u.vout,
+                  value: u.value,
+                  address: u.address,
+                  status: u.status,
+                  classification: u.classification,
+                }));
+                respond({ result: allUtxos });
+              } else {
+                // Fallback: single address query
+                const addr = (params?.address as string) || await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: [] }); break; }
+                const providerSettings = await getProviderSettings();
+                const utxos = await getAddressUtxosWithFallback(addr, providerSettings);
+                respond({ result: utxos });
+              }
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getUtxos failed' } });
             }
@@ -560,35 +1085,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'getInscriptions': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
-              const utxos: Array<{ txid: string; vout: number; value: number }> = await res.json();
-              const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
-              if (netName === 'testnet') {
-                // ordinals.com doesn't serve testnet; return empty inscriptions array per UTXO
-                const empty = utxos.map(u => ({ txid: u.txid, vout: u.vout, inscriptions: [] }));
-                respond({ result: empty });
-                break;
-              }
-              // Mainnet: query ordinals.com for each outpoint
-              const results: Array<{ txid: string; vout: number; inscriptions: any[] }> = [];
-              for (const u of utxos) {
-                try {
-                  const outpoint = `${u.txid}:${u.vout}`;
-                  const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
-                  if (!o.ok) { results.push({ txid: u.txid, vout: u.vout, inscriptions: [] }); continue; }
-                  const data = await o.json().catch(() => ({}));
-                  const ins = Array.isArray(data?.inscriptions) ? data.inscriptions : [];
-                  results.push({ txid: u.txid, vout: u.vout, inscriptions: ins });
-                } catch {
-                  results.push({ txid: u.txid, vout: u.vout, inscriptions: [] });
+              // HD-aware: return all inscriptions across all addresses
+              const hdState = await loadHdState();
+              if (hdState) {
+                const inscriptions = hdGetAllInscriptions(hdState);
+                respond({ result: inscriptions });
+              } else {
+                // Fallback: single address scan via ordinals.com
+                const addr = (params?.address as string) || await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: [] }); break; }
+                const providerSettings = await getProviderSettings();
+                const netName = providerSettings.network;
+                const utxos: Array<any> = await getAddressUtxosWithFallback(addr, providerSettings);
+
+                if (netName === 'testnet') {
+                  const empty = utxos.map(u => ({ txid: u.txid, vout: u.vout, inscriptions: [] }));
+                  respond({ result: empty });
+                  break;
                 }
+                const results: Array<{ txid: string; vout: number; inscriptions: any[] }> = [];
+                const MAX_ORD_FETCH = 60;
+                let ordFetched = 0;
+                for (const u of utxos) {
+                  if (Array.isArray((u as any)?.inscriptions) && (u as any).inscriptions.length) {
+                    results.push({ txid: u.txid, vout: u.vout, inscriptions: (u as any).inscriptions });
+                    continue;
+                  }
+                  if (ordFetched >= MAX_ORD_FETCH) {
+                    results.push({ txid: u.txid, vout: u.vout, inscriptions: [] });
+                    continue;
+                  }
+                  try {
+                    const outpoint = `${u.txid}:${u.vout}`;
+                    const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
+                    if (!o.ok) { results.push({ txid: u.txid, vout: u.vout, inscriptions: [] }); continue; }
+                    const data = await o.json().catch(() => ({}));
+                    const ins = Array.isArray(data?.inscriptions) ? data.inscriptions : [];
+                    results.push({ txid: u.txid, vout: u.vout, inscriptions: ins });
+                    ordFetched++;
+                  } catch {
+                    results.push({ txid: u.txid, vout: u.vout, inscriptions: [] });
+                  }
+                }
+                respond({ result: results });
               }
-              respond({ result: results });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getInscriptions failed' } });
             }
@@ -596,67 +1136,78 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'getSpendableUtxos': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const res = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!res.ok) throw new Error(`Failed to fetch UTXOs (${res.status})`);
-              const utxos: Array<{ txid: string; vout: number; value: number }> = await res.json();
-              const minValue: number = typeof params?.minValue === 'number' ? params.minValue : 1000;
-              const suspicious = new Set([330, 546, 1000, 10000]);
-              const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
-              let results: Array<{ txid: string; vout: number; value: number }> = [];
-              if (netName === 'testnet') {
-                // Conservative: filter by value and exclude suspicious values on testnet
-                results = utxos.filter(u => (u.value || 0) >= minValue && !suspicious.has(u.value || 0));
+              // HD-aware: return all spendable (cardinal) UTXOs across all addresses
+              const hdState = await loadHdState();
+              if (hdState) {
+                const spendable = hdGetSpendableUtxos(hdState);
+                const minValue: number = typeof params?.minValue === 'number' ? params.minValue : 0;
+                const results = spendable
+                  .filter(u => u.value >= minValue)
+                  .map(u => ({
+                    txid: u.txid,
+                    vout: u.vout,
+                    value: u.value,
+                    address: u.address,
+                    classification: u.classification,
+                  }));
+                respond({ result: results });
               } else {
-                // Mainnet: exclude any UTXO that has inscriptions/runes reported by ordinals.com
-                results = [];
-                for (const u of utxos) {
-                  try {
-                    if ((u.value || 0) < minValue) continue;
-                    if (suspicious.has(u.value || 0)) continue;
-                    const outpoint = `${u.txid}:${u.vout}`;
-                    const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
-                    if (!o.ok) { results.push(u); continue; }
-                    const data = await o.json().catch(() => ({}));
-                    // Exclude if inscriptions, non-empty runes, or rare sats (sat_ranges with rarity != common)
-                    let hasRare = false;
+                // Fallback: single address scan
+                const addr = await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: [] }); break; }
+                const providerSettings = await getProviderSettings();
+                const netName = providerSettings.network;
+                const utxos: Array<any> = await getAddressUtxosWithFallback(addr, providerSettings);
+                const minValue: number = typeof params?.minValue === 'number' ? params.minValue : 1000;
+                const suspicious = SUSPICIOUS_UTXO_VALUES;
+                let results: Array<{ txid: string; vout: number; value: number }> = [];
+                if (netName === 'testnet') {
+                  results = utxos.filter(u => (u.value || 0) >= minValue && !suspicious.has(u.value || 0));
+                } else {
+                  const MAX_ORD_FETCH = 80;
+                  let ordFetched = 0;
+                  for (const u of utxos) {
                     try {
-                // We no longer compute local rarity here; Magic Eden API is the source of truth.
-                // Keep compatibility by leaving hasRare false and rarities undefined in this code path.
-                    } catch {}
-                    // Normalize potential runes structures from ordinals.com
-                    const normRunes = (() => {
-                      const r = (data as any)?.runes;
-                      if (!r) return {} as Record<string, any>;
-                      if (Array.isArray(r)) {
-                        const out: Record<string, any> = {};
-                        for (const it of r) {
-                          const key = (it?.rune || it?.id || it?.name || '').toString();
-                          let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
-                          if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
-                          if (key) out[key] = amt ?? 0;
+                      if ((u.value || 0) < minValue) continue;
+                      if (suspicious.has(u.value || 0)) continue;
+                      const hasProviderInscriptions = Array.isArray((u as any)?.inscriptions) && (u as any).inscriptions.length > 0;
+                      const hasProviderRunes = (u as any)?.runes && typeof (u as any).runes === 'object' && Object.keys((u as any).runes).length > 0;
+                      if (hasProviderInscriptions || hasProviderRunes) continue;
+                      if (ordFetched >= MAX_ORD_FETCH) { results.push(u); continue; }
+                      const outpoint = `${u.txid}:${u.vout}`;
+                      const o = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
+                      if (!o.ok) { results.push(u); continue; }
+                      const data = await o.json().catch(() => ({}));
+                      const normRunes = (() => {
+                        const r = (data as any)?.runes;
+                        if (!r) return {} as Record<string, any>;
+                        if (Array.isArray(r)) {
+                          const out: Record<string, any> = {};
+                          for (const it of r) {
+                            const key = (it?.rune || it?.id || it?.name || '').toString();
+                            let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
+                            if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
+                            if (key) out[key] = amt ?? 0;
+                          }
+                          return out;
                         }
-                        return out;
-                      }
-                      if (typeof r === 'object') {
-                        if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
-                        return r as Record<string, any>;
-                      }
-                      return {} as Record<string, any>;
-                    })();
-                    const hasRunes = normRunes && Object.keys(normRunes).length > 0;
-                    const hasAssets = (data?.inscriptions?.length) || hasRunes || hasRare;
-                    if (!hasAssets) results.push(u);
-                  } catch {
-                    // If ordinals check fails, err on the side of excluding only if value is suspicious
-                    if ((u.value || 0) >= minValue && !suspicious.has(u.value || 0)) results.push(u);
+                        if (typeof r === 'object') {
+                          if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
+                          return r as Record<string, any>;
+                        }
+                        return {} as Record<string, any>;
+                      })();
+                      const hasRunes = normRunes && Object.keys(normRunes).length > 0;
+                      const hasAssets = (data?.inscriptions?.length) || hasRunes;
+                      if (!hasAssets) results.push(u);
+                      ordFetched++;
+                    } catch {
+                      if ((u.value || 0) >= minValue && !suspicious.has(u.value || 0)) results.push(u);
+                    }
                   }
                 }
+                respond({ result: results });
               }
-              respond({ result: results });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getSpendableUtxos failed' } });
             }
@@ -664,144 +1215,148 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           case 'getRunes': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              const base = settings.network === 'testnet' ? 'https://mempool.space/testnet' : 'https://mempool.space';
-              const utxosRes = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!utxosRes.ok) throw new Error(`Failed to fetch UTXOs (${utxosRes.status})`);
-              const utxos: Array<{ txid: string; vout: number; value?: number }> = await utxosRes.json();
-              const results: Array<{ txid: string; vout: number; runes: Record<string, any> }> = [];
-              if (settings.network === 'testnet') {
-                // No ordinals testnet; return empty runes objects
-                for (const u of utxos) results.push({ txid: u.txid, vout: u.vout, runes: {} });
+              // HD-aware: return all runes across all addresses
+              const hdState = await loadHdState();
+              if (hdState) {
+                const results: Array<{ txid: string; vout: number; address: string; runes: Record<string, any> }> = [];
+                for (const [outpoint, assetRecord] of Object.entries(hdState.assets)) {
+                  if (assetRecord.runes.length === 0) continue;
+                  const utxo = hdState.utxos[outpoint];
+                  if (!utxo) continue;
+                  const runesObj: Record<string, any> = {};
+                  for (const r of assetRecord.runes) {
+                    runesObj[r.runeId] = { name: r.runeName, amount: r.amount, symbol: r.symbol };
+                  }
+                  results.push({ txid: utxo.txid, vout: utxo.vout, address: utxo.address, runes: runesObj });
+                }
+                respond({ result: results });
               } else {
-                for (const u of utxos) {
-                  try {
-                    const outpoint = `${u.txid}:${u.vout}`;
-                    const resp = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
-                    if (!resp.ok) { results.push({ txid: u.txid, vout: u.vout, runes: {} }); continue; }
-                    const data = await resp.json().catch(() => ({}));
-                    // Normalize various possible runes response shapes
-                    const runes = (() => {
-                      const r = (data as any)?.runes;
-                      if (!r) return {} as Record<string, any>;
-                      if (Array.isArray(r)) {
-                        const out: Record<string, any> = {};
-                        for (const it of r) {
-                          const key = (it?.rune || it?.id || it?.name || '').toString();
-                          let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
-                          if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
-                          if (key) out[key] = amt ?? 0;
+                // Fallback: single address scan
+                const addr = await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: [] }); break; }
+                const providerSettings = await getProviderSettings();
+                const utxos: Array<any> = await getAddressUtxosWithFallback(addr, providerSettings);
+                const results: Array<{ txid: string; vout: number; runes: Record<string, any> }> = [];
+                if (providerSettings.network === 'testnet') {
+                  for (const u of utxos) results.push({ txid: u.txid, vout: u.vout, runes: {} });
+                } else {
+                  for (const u of utxos) {
+                    try {
+                      if ((u as any)?.runes && typeof (u as any).runes === 'object' && Object.keys((u as any).runes).length > 0) {
+                        results.push({ txid: u.txid, vout: u.vout, runes: (u as any).runes });
+                        continue;
+                      }
+                      const outpoint = `${u.txid}:${u.vout}`;
+                      const resp = await fetch(`https://ordinals.com/r/utxo/${outpoint}`);
+                      if (!resp.ok) { results.push({ txid: u.txid, vout: u.vout, runes: {} }); continue; }
+                      const data = await resp.json().catch(() => ({}));
+                      const runes = (() => {
+                        const r = (data as any)?.runes;
+                        if (!r) return {} as Record<string, any>;
+                        if (Array.isArray(r)) {
+                          const out: Record<string, any> = {};
+                          for (const it of r) {
+                            const key = (it?.rune || it?.id || it?.name || '').toString();
+                            let amt: any = it?.amount ?? it?.balance ?? it?.spaced ?? it?.value;
+                            if (typeof amt === 'string') amt = amt.replace(/[^0-9]/g, '');
+                            if (key) out[key] = amt ?? 0;
+                          }
+                          return out;
                         }
-                        return out;
-                      }
-                      if (typeof r === 'object') {
-                        if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
-                        return r as Record<string, any>;
-                      }
-                      return {} as Record<string, any>;
-                    })();
-                    results.push({ txid: u.txid, vout: u.vout, runes });
-                  } catch {
-                    results.push({ txid: u.txid, vout: u.vout, runes: {} });
+                        if (typeof r === 'object') {
+                          if (r.balances && typeof r.balances === 'object') return r.balances as Record<string, any>;
+                          return r as Record<string, any>;
+                        }
+                        return {} as Record<string, any>;
+                      })();
+                      results.push({ txid: u.txid, vout: u.vout, runes });
+                    } catch {
+                      results.push({ txid: u.txid, vout: u.vout, runes: {} });
+                    }
                   }
                 }
+                respond({ result: results });
               }
-              respond({ result: results });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getRunes failed' } });
             }
             break;
           }
-          case 'getRareSats': {
-            try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              if (settings.network === 'testnet') {
-                // Magic Eden is mainnet-only; no rare sats on testnet
-                respond({ result: [] });
-                break;
-              }
-
-              const all: Array<{ txid: string; vout: number; hasRareSats: boolean; rareCategories?: string[] }> = [];
-              let offset: string | undefined = undefined;
-
-              while (true) {
-                const url = new URL('https://api-mainnet.magiceden.dev/v2/ord/btc/raresats/wallet/utxos');
-                url.searchParams.set('walletAddress', addr);
-                url.searchParams.set('listed', 'false');
-                url.searchParams.set('limit', '100');
-                if (offset) url.searchParams.set('offset', offset);
-
-                const res = await fetch(url.toString(), { headers: { accept: 'application/json' } });
-                if (!res.ok) throw new Error(`Magic Eden raresats error: ${res.status}`);
-                const data: any = await res.json();
-                const utxos: any[] = data.utxos || data.data || [];
-                for (const u of utxos) {
-                  // Normalize to the wallet's UTXO key shape
-                  all.push({
-                    txid: u.txid || u.txId,
-                    vout: typeof u.vout === 'number' ? u.vout : (u.outputIndex ?? 0),
-                    hasRareSats: true,
-                    rareCategories: Array.isArray(u.types) ? u.types : (Array.isArray(u.categories) ? u.categories : [])
-                  });
-                }
-
-                offset = (data.nextOffset as string) || undefined;
-                if (!offset) break;
-              }
-
-              respond({ result: all });
-            } catch (e: any) {
-              respond({ error: { code: -32000, message: e?.message || 'getRareSats failed' } });
-            }
-            break;
-          }
           case 'getBitmaps': {
             try {
-              const addr = await storage.get<string>('currentAddress');
-              if (!addr) { respond({ result: [] }); break; }
-              const settings = (await storage.get<any>('settings')) || {};
-              if (settings.network === 'testnet') { respond({ result: [] }); break; }
-              const base = 'https://mempool.space';
-              const utxosRes = await fetch(`${base}/api/address/${addr}/utxo`);
-              if (!utxosRes.ok) throw new Error(`Failed to fetch UTXOs (${utxosRes.status})`);
-              const utxos: Array<{ txid: string; vout: number }> = await utxosRes.json();
-              const results: Array<{ txid: string; vout: number; inscriptionId: string; kind: 'bitmap'|'parcel'; bitmapNumber: number; parcelNumber?: number; imageUrl: string }> = [];
-              for (const u of utxos) {
-                try {
-                  const ids = await resolveOutpointInscriptionIds(u.txid, u.vout);
-                  for (const insId of ids.slice(0, 3)) { // limit per UTXO
-                    const content = await fetchInscriptionContent(insId);
-                    if (content?.kind === 'text' && content.text) {
-                      const parsed = parseBitmapOrParcelContent(content.text);
-                      if (parsed.kind === 'bitmap') {
-                        results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'bitmap', bitmapNumber: parsed.bitmapNumber, imageUrl: '' });
-                        break;
-                      }
-                      if (parsed.kind === 'parcel') {
-                        results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'parcel', bitmapNumber: parsed.bitmapNumber, parcelNumber: parsed.parcelNumber, imageUrl: '' });
-                        break;
-                      }
+              // HD-aware: return all bitmaps/parcels across all addresses
+              const hdState = await loadHdState();
+              if (hdState) {
+                const results: Array<{ txid: string; vout: number; address: string; inscriptionId: string; kind: 'bitmap'|'parcel'; bitmapNumber: number; parcelNumber?: number; imageUrl: string }> = [];
+                for (const [outpoint, assetRecord] of Object.entries(hdState.assets)) {
+                  if (!assetRecord.inscriptions || assetRecord.inscriptions.length === 0) continue;
+                  const utxo = hdState.utxos[outpoint];
+                  if (!utxo) continue;
+                  for (const ins of assetRecord.inscriptions) {
+                    // Check if inscription has bitmap/parcel info
+                    const rec = await getInscriptionFromDb(ins.inscriptionId).catch(() => undefined);
+                    const info: any = rec?.bitmapInfo;
+                    if (info?.kind === 'bitmap') {
+                      results.push({ txid: utxo.txid, vout: utxo.vout, address: utxo.address, inscriptionId: ins.inscriptionId, kind: 'bitmap', bitmapNumber: info.bitmapNumber, imageUrl: '' });
+                    } else if (info?.kind === 'parcel') {
+                      results.push({ txid: utxo.txid, vout: utxo.vout, address: utxo.address, inscriptionId: ins.inscriptionId, kind: 'parcel', bitmapNumber: info.bitmapNumber, parcelNumber: info.parcelNumber, imageUrl: '' });
                     } else {
-                      // Try using persisted bitmapInfo if content was served as an image
-                      const rec = await getInscriptionFromDb(insId).catch(() => undefined);
-                      const info: any = rec?.bitmapInfo;
-                      if (info?.kind === 'bitmap') {
-                        results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'bitmap', bitmapNumber: info.bitmapNumber, imageUrl: '' });
-                        break;
-                      }
-                      if (info?.kind === 'parcel') {
-                        results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'parcel', bitmapNumber: info.bitmapNumber, parcelNumber: info.parcelNumber, imageUrl: '' });
-                        break;
-                      }
+                      // Try fetching content to detect bitmap
+                      try {
+                        const content = await fetchInscriptionContent(ins.inscriptionId);
+                        if (content?.kind === 'text' && content.text) {
+                          const parsed = parseBitmapOrParcelContent(content.text);
+                          if (parsed.kind === 'bitmap') {
+                            results.push({ txid: utxo.txid, vout: utxo.vout, address: utxo.address, inscriptionId: ins.inscriptionId, kind: 'bitmap', bitmapNumber: parsed.bitmapNumber, imageUrl: '' });
+                          } else if (parsed.kind === 'parcel') {
+                            results.push({ txid: utxo.txid, vout: utxo.vout, address: utxo.address, inscriptionId: ins.inscriptionId, kind: 'parcel', bitmapNumber: parsed.bitmapNumber, parcelNumber: parsed.parcelNumber, imageUrl: '' });
+                          }
+                        }
+                      } catch { /* skip */ }
                     }
                   }
-                } catch { /* ignore per-UTXO errors */ }
+                }
+                respond({ result: results });
+              } else {
+                // Fallback: single address scan
+                const addr = await storage.get<string>('currentAddress');
+                if (!addr) { respond({ result: [] }); break; }
+                const providerSettings = await getProviderSettings();
+                if (providerSettings.network === 'testnet') { respond({ result: [] }); break; }
+                const utxos: Array<{ txid: string; vout: number }> = await getAddressUtxosWithFallback(addr, providerSettings) as any;
+                const results: Array<{ txid: string; vout: number; inscriptionId: string; kind: 'bitmap'|'parcel'; bitmapNumber: number; parcelNumber?: number; imageUrl: string }> = [];
+                for (const u of utxos) {
+                  try {
+                    const ids = await resolveOutpointInscriptionIds(u.txid, u.vout);
+                    for (const insId of ids.slice(0, 3)) {
+                      const content = await fetchInscriptionContent(insId);
+                      if (content?.kind === 'text' && content.text) {
+                        const parsed = parseBitmapOrParcelContent(content.text);
+                        if (parsed.kind === 'bitmap') {
+                          results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'bitmap', bitmapNumber: parsed.bitmapNumber, imageUrl: '' });
+                          break;
+                        }
+                        if (parsed.kind === 'parcel') {
+                          results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'parcel', bitmapNumber: parsed.bitmapNumber, parcelNumber: parsed.parcelNumber, imageUrl: '' });
+                          break;
+                        }
+                      } else {
+                        const rec = await getInscriptionFromDb(insId).catch(() => undefined);
+                        const info: any = rec?.bitmapInfo;
+                        if (info?.kind === 'bitmap') {
+                          results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'bitmap', bitmapNumber: info.bitmapNumber, imageUrl: '' });
+                          break;
+                        }
+                        if (info?.kind === 'parcel') {
+                          results.push({ txid: u.txid, vout: u.vout, inscriptionId: insId, kind: 'parcel', bitmapNumber: info.bitmapNumber, parcelNumber: info.parcelNumber, imageUrl: '' });
+                          break;
+                        }
+                      }
+                    }
+                  } catch { /* ignore per-UTXO errors */ }
+                }
+                respond({ result: results });
               }
-              respond({ result: results });
             } catch (e: any) {
               respond({ error: { code: -32000, message: e?.message || 'getBitmaps failed' } });
             }

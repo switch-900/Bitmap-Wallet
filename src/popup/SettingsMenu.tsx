@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { storage } from '../utils/storage';
-import { getVaultSettings, setVaultSettings, hasPasscode, setPasscode, verifyPasscode } from '../utils/vault';
 
 export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, onRenameAddress }: {
   onLock: () => void;
@@ -13,15 +12,7 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
   const [autoFinalize, setAutoFinalize] = useState<boolean>(false);
   const [autoBroadcastAfterSign, setAutoBroadcastAfterSign] = useState<boolean>(true);
   const [autoLockEnabled, setAutoLockEnabled] = useState<boolean>(true);
-  const [showProvenanceBuilder, setShowProvenanceBuilder] = useState<boolean>(false);
-  // Vault settings state
-  const [vaultEnabled, setVaultEnabled] = useState<boolean>(false);
-  const [vaultRequire2FA, setVaultRequire2FA] = useState<boolean>(true);
-  const [passSet, setPassSet] = useState<boolean>(false);
-  const [settingPass, setSettingPass] = useState<boolean>(false);
-  const [currentPass, setCurrentPass] = useState('');
-  const [newPass1, setNewPass1] = useState('');
-  const [newPass2, setNewPass2] = useState('');
+  const [preferredExplorer, setPreferredExplorer] = useState('mempool.space');
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -40,11 +31,12 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
         setAutoFinalize(!!settings.autoFinalizeOnBroadcast);
         setAutoBroadcastAfterSign(settings.autoBroadcastAfterSign !== false);
         setAutoLockEnabled(((settings.autoLockMinutes ?? 5) as number) > 0);
-        // Load vault settings
-        const vs = await getVaultSettings();
-        setVaultEnabled(!!vs.enabled);
-        setVaultRequire2FA(vs.require2FA !== false);
-        setPassSet(await hasPasscode());
+
+        // Load preferred block explorer
+        try {
+          const data = await chrome.storage.local.get('preferredExplorer');
+          if (data?.preferredExplorer) setPreferredExplorer(data.preferredExplorer);
+        } catch {}
       } catch {}
     })();
   }, [open]);
@@ -73,40 +65,16 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
     setAutoLockEnabled(next);
   }
 
-  // Vault handlers
-  async function toggleVaultEnabled() {
-    const vs = await getVaultSettings();
-    const next = !vaultEnabled;
-    await setVaultSettings({ ...vs, enabled: next });
-    setVaultEnabled(next);
-  }
-
-  async function toggleVault2FA() {
-    const vs = await getVaultSettings();
-    const next = !vaultRequire2FA;
-    await setVaultSettings({ ...vs, require2FA: next });
-    setVaultRequire2FA(next);
-  }
-
-  async function handleSetPasscode() {
-    if (newPass1.length < 4) { alert('Passcode must be at least 4 characters'); return; }
-    if (newPass1 !== newPass2) { alert('Passcodes do not match'); return; }
-    // If a passcode is already set, require verifying the current passcode first
-    if (passSet) {
-      const ok = await verifyPasscode(currentPass);
-      if (!ok) { alert('Current passcode is incorrect'); return; }
-    }
-    await setPasscode(newPass1);
-    setCurrentPass('');
-    setNewPass1(''); setNewPass2(''); setSettingPass(false);
-    setPassSet(true);
-  }
-
   return (
     <div className="settings" ref={ref}>
-      <button className="badge badge-btn" style={{ marginLeft: 8 }} aria-label="Settings" onClick={() => setOpen((o) => !o)}>Settings</button>
+      <button className="icon-btn" style={{ marginLeft: 8 }} aria-label="Settings" onClick={() => setOpen((o) => !o)}>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+          <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+        </svg>
+      </button>
       {open && (
-        <div className="menu">
+        <div className="menu" style={{ animation: 'slideDown 0.15s ease-out' }}>
+          <div className="settings-section">Transaction</div>
           <div className="menu-item" onClick={async () => { await toggleAutoFinalize(); }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
               <input type="checkbox" readOnly checked={autoFinalize} />
@@ -120,39 +88,6 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
             </label>
           </div>
           <div className="menu-sep" />
-          {/* Vault settings */}
-          <div className="menu-item" onClick={async () => { await toggleVaultEnabled(); }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" readOnly checked={vaultEnabled} />
-              <span>Enable Vault</span>
-            </label>
-          </div>
-          <div className="menu-item" onClick={async () => { await toggleVault2FA(); }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-              <input type="checkbox" readOnly checked={vaultRequire2FA} disabled={!vaultEnabled} />
-              <span>Require 2-step auth for vaulted assets</span>
-            </label>
-          </div>
-          <div className="menu-item">
-            {!settingPass ? (
-              <button className="btn-secondary" onClick={() => setSettingPass(true)} disabled={!vaultEnabled}>
-                {passSet ? 'Change passcode' : 'Set passcode'}
-              </button>
-            ) : (
-              <div className="col" style={{ gap: 6 }}>
-                {passSet && (
-                  <input type="password" placeholder="Current passcode" value={currentPass} onChange={(e) => setCurrentPass(e.target.value)} />
-                )}
-                <input type="password" placeholder="New passcode" value={newPass1} onChange={(e) => setNewPass1(e.target.value)} />
-                <input type="password" placeholder="Confirm passcode" value={newPass2} onChange={(e) => setNewPass2(e.target.value)} />
-                <div className="row" style={{ gap: 6 }}>
-                  <button className="btn-secondary" onClick={() => { setSettingPass(false); setNewPass1(''); setNewPass2(''); }}>Cancel</button>
-                  <button className="badge-btn" onClick={handleSetPasscode} disabled={!newPass1 || newPass1 !== newPass2}>Save</button>
-                </div>
-              </div>
-            )}
-          </div>
-          <div className="menu-sep" />
           <div className="menu-item" onClick={async () => { await toggleAutoLock(); }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
               <input type="checkbox" readOnly checked={autoLockEnabled} />
@@ -160,8 +95,29 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
             </label>
           </div>
           <div className="menu-sep" />
-          {/* Rare Sats Database / ProvenanceBuilder menu removed; rare sats are powered solely by Magic Eden now. */}
+          <div className="settings-section">Data Providers</div>
+          <div className="menu-item" style={{ display: 'grid', gap: 6 }}>
+            <label style={{ fontSize: 12, fontWeight: 500, opacity: 0.85 }}>Block Explorer</label>
+            <select
+              value={preferredExplorer}
+              onChange={async (e) => {
+                const val = e.target.value;
+                setPreferredExplorer(val);
+                try { await chrome.storage.local.set({ preferredExplorer: val }); } catch {}
+              }}
+              style={{ padding: '6px 8px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-secondary)', color: 'var(--fg-primary)', fontSize: 12 }}
+            >
+              <option value="mempool.space">mempool.space</option>
+              <option value="blockstream.info">blockstream.info</option>
+              <option value="blockchain.com">blockchain.com</option>
+            </select>
+            <div style={{ fontSize: 11, opacity: 0.6 }}>
+              Used for transaction links. API calls use Blockstream (primary) with mempool.space fallback.
+            </div>
+          </div>
           <div className="menu-sep" />
+          {/* Rare Sats Database / ProvenanceBuilder menu removed; rare sats are powered solely by Magic Eden now. */}
+          <div className="settings-section">Wallet</div>
           {onNewAddress && (
             <button className="menu-item" onClick={async () => { setOpen(false); await onNewAddress(); }}>New address</button>
           )}
@@ -170,7 +126,7 @@ export default function SettingsMenu({ onLock, onReset, onAbout, onNewAddress, o
           )}
           {(onNewAddress || onRenameAddress) && <div className="menu-sep" />}
           <button className="menu-item" onClick={() => { setOpen(false); onLock(); }}>Lock</button>
-          <button className="menu-item" onClick={async () => { setOpen(false); await onReset(); }}>Reset (wipe vault)</button>
+          <button className="menu-item" onClick={async () => { setOpen(false); await onReset(); }}>Reset wallet</button>
           <div className="menu-sep" />
           <button className="menu-item" onClick={() => { setOpen(false); onAbout(); }}>About</button>
         </div>

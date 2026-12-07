@@ -1,14 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import '../utils/ecc'; // shared ECC init
 import { storage } from '../utils/storage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
 import { buildSendPsbt, enrichInputsForSigning, detectInputTypeFromScript, deriveTaprootKeypairFromSeed, signMatchingInputs, pushPsbt } from '../utils/psbt';
-import { actionRequires2FA, verifyPasscode } from '../utils/vault';
-import { psbtRequires2FA } from '../utils/vault2fa';
-import { fetchRecommendedFeesByNetwork } from '../utils/api';
-
-bitcoin.initEccLib(ecc as any);
+import { fetchRecommendedFeesByNetwork, getTxExplorerUrl } from '../utils/api';
+import { type WalletState, signPsbtHd } from '../wallet';
 
 export default function SendBtcModal({
   isOpen,
@@ -17,6 +14,7 @@ export default function SendBtcModal({
   mnemonic,
   passphrase,
   accountIndex,
+  walletState,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -24,6 +22,7 @@ export default function SendBtcModal({
   mnemonic: string;
   passphrase?: string;
   accountIndex: number;
+  walletState?: WalletState | null;
 }) {
   const [toAddress, setToAddress] = useState('');
   const [amountSats, setAmountSats] = useState<number>(0);
@@ -32,8 +31,6 @@ export default function SendBtcModal({
   const [error, setError] = useState<string | null>(null);
   const [successTxId, setSuccessTxId] = useState<string | null>(null);
   const [netName, setNetName] = useState<'mainnet' | 'testnet'>('mainnet');
-  const [authNeeded, setAuthNeeded] = useState<boolean>(false);
-  const [passcode, setPasscode] = useState<string>('');
 
   useEffect(() => {
     (async () => {
@@ -47,11 +44,10 @@ export default function SendBtcModal({
     })();
   }, []);
 
-  const mempoolLink = useMemo(() => {
-    if (!successTxId) return '';
-    return netName === 'testnet'
-      ? `https://mempool.space/testnet/tx/${successTxId}`
-      : `https://mempool.space/tx/${successTxId}`;
+  const [mempoolLink, setMempoolLink] = useState('');
+  useEffect(() => {
+    if (!successTxId) { setMempoolLink(''); return; }
+    getTxExplorerUrl(successTxId, netName).then(setMempoolLink);
   }, [successTxId, netName]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -67,33 +63,25 @@ export default function SendBtcModal({
       const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
       if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
 
-      // 2FA check: if any PSBT inputs include vaulted assets and 2FA is required, prompt for passcode
-      const { required } = await psbtRequires2FA(psbt);
-      if (required) {
-        setAuthNeeded(true);
-        setBusy(false);
-        return; // wait for passcode
-      }
-
       const seed = passphrase
         ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
         : await mnemonicToSeed(mnemonic);
-      const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
-      const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
-      const xOnly = node.publicKey.slice(1, 33);
-      const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
-      const expectedScript = expectedP2TR.output;
-      // Final defense-in-depth vault check before signing
-      try {
-        const { required } = await psbtRequires2FA(psbt);
-        if (required) {
-          setAuthNeeded(true);
-          setBusy(false);
-          return; // wait for passcode
-        }
-      } catch {}
-      const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
-      if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
+
+      // HD multi-address signing when walletState is available
+      if (walletState && Object.keys(walletState.addresses).length > 1) {
+        const result = await signPsbtHd(psbt, seed, walletState, netName);
+        const unsigned = result.total - result.signed;
+        if (unsigned > 0) throw new Error(`Failed to sign ${unsigned} of ${result.total} inputs`);
+      } else {
+        // Legacy single-address signing fallback
+        const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
+        const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+        const xOnly = node.publicKey.slice(1, 33);
+        const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
+        const expectedScript = expectedP2TR.output;
+        const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
+        if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
+      }
 
       const { txid } = await pushPsbt(psbt, true);
       setSuccessTxId(txid);
@@ -101,50 +89,6 @@ export default function SendBtcModal({
       setTimeout(() => onClose(), 5000);
     } catch (e: any) {
       setError(e?.message || 'Send failed');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmAuthAndSend() {
-    setBusy(true); setError(null);
-    try {
-      if (!passcode) throw new Error('Enter passcode');
-      const ok = await verifyPasscode(passcode);
-      if (!ok) throw new Error('Invalid passcode');
-      setAuthNeeded(false);
-
-      // Rebuild and send after auth
-      const psbt = await buildSendPsbt(changeAddress, toAddress, amountSats, feerate, netName);
-      await enrichInputsForSigning(psbt, netName);
-      const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
-      if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
-
-      const seed = passphrase
-        ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
-        : await mnemonicToSeed(mnemonic);
-      const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
-      const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
-      const xOnly = node.publicKey.slice(1, 33);
-      const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
-      const expectedScript = expectedP2TR.output;
-      // Final defense-in-depth vault check before signing (auth path)
-      try {
-        const { required } = await psbtRequires2FA(psbt);
-        if (required) {
-          setAuthNeeded(true);
-          setBusy(false);
-          return; // keep user in auth flow if still needed
-        }
-      } catch {}
-      const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
-      if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
-
-      const { txid } = await pushPsbt(psbt, true);
-      setSuccessTxId(txid);
-      setTimeout(() => onClose(), 5000);
-    } catch (e: any) {
-      setError(e?.message || 'Auth failed');
     } finally {
       setBusy(false);
     }
@@ -161,16 +105,18 @@ export default function SendBtcModal({
         </div>
         <div className="modal-body">
           {successTxId ? (
-            <div>
-              <h3 style={{ color: '#4ade80', marginTop: 0 }}>✓ Broadcast success</h3>
-              <div className="kv">
-                <div>TxID:</div>
-                <code className="mono" style={{ overflowWrap: 'anywhere' }}>{successTxId}</code>
+            <div style={{ animation: 'slideUp 0.3s ease-out' }}>
+              <div style={{ textAlign: 'center', marginBottom: 16 }}>
+                <h3 style={{ color: '#4ade80', margin: '0 0 4px 0' }}>Transaction Sent!</h3>
+              </div>
+              <div className="card" style={{ padding: 12 }}>
+                <div className="subtitle" style={{ marginBottom: 4 }}>Transaction ID</div>
+                <code className="mono" style={{ fontSize: 11, overflowWrap: 'anywhere', lineHeight: 1.5, display: 'block' }}>{successTxId}</code>
               </div>
               <div className="row mt-12" style={{ justifyContent: 'center' }}>
-                <a href={mempoolLink} target="_blank" rel="noopener noreferrer" className="btn-secondary" style={{ textDecoration: 'none' }}>View on Mempool ↗</a>
+                <a href={mempoolLink} target="_blank" rel="noopener noreferrer" className="btn-secondary" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}>View on Mempool ↗</a>
               </div>
-              <div style={{ textAlign: 'center', marginTop: 12, opacity: 0.8 }}>Closing…</div>
+              <div style={{ textAlign: 'center', marginTop: 12, opacity: 0.5, fontSize: 12 }}>Auto-closing…</div>
             </div>
           ) : (
             <form onSubmit={handleSubmit}>
@@ -196,20 +142,10 @@ export default function SendBtcModal({
                     <input type="number" min={1} value={feerate || ''} onChange={(e) => setFeerate(Number(e.target.value||1))} />
                   </div>
                 </div>
-                {authNeeded && (
-                  <div className="col" style={{ gap: 6, marginTop: 8 }}>
-                    <div className="subtitle">Vault Passcode Required</div>
-                    <input type="password" placeholder="Enter passcode" value={passcode} onChange={(e) => setPasscode(e.target.value)} />
-                    <div className="row" style={{ gap: 8 }}>
-                      <button type="button" className="btn-secondary" onClick={() => { setAuthNeeded(false); setPasscode(''); }}>Cancel</button>
-                      <button type="button" className="badge-btn" onClick={confirmAuthAndSend} disabled={!passcode || busy}>Verify & Continue</button>
-                    </div>
-                  </div>
-                )}
-                {error && <div style={{ color: '#e74c3c' }}>{error}</div>}
+                {error && <div style={{ color: '#fff', padding: 10, background: 'rgba(231, 76, 60, 0.15)', border: '1px solid rgba(231, 76, 60, 0.3)', borderRadius: 8, fontSize: 13 }}>{error}</div>}
               </div>
               <div className="modal-actions">
-                <button type="submit" disabled={busy || authNeeded || !toAddress || !amountSats}>
+                <button type="submit" disabled={busy || !toAddress || !amountSats}>
                   {busy ? 'Sending…' : 'Build, Sign & Send'}
                 </button>
               </div>

@@ -7,6 +7,8 @@ module.exports = (env, argv) => {
   let TerserPlugin = null;
   try { TerserPlugin = require('terser-webpack-plugin'); } catch {}
   return {
+    // Speed up repeated builds; cache lives under node_modules/.cache/webpack
+    cache: { type: 'filesystem' },
     entry: {
       popup: ['./src/setPublicPath.ts', './src/popup/index.tsx'],
       // Build background as ESM-friendly bundle; still prepend publicPath shim for safety
@@ -18,7 +20,7 @@ module.exports = (env, argv) => {
     output: {
       path: path.resolve(__dirname, 'dist'),
       filename: '[name].js',
-  publicPath: '/', // set an explicit publicPath to avoid automatic detection in MV3 contexts
+      publicPath: '/', // set an explicit publicPath to avoid automatic detection in MV3 contexts
       clean: true,
     },
     resolve: {
@@ -31,6 +33,11 @@ module.exports = (env, argv) => {
     },
     module: {
       rules: [
+        {
+          // Import worker modules as raw strings (used to inline workers via Blob URLs)
+          test: /\.worker\.js$/,
+          type: 'asset/source',
+        },
         {
           test: /\.tsx?$/,
           use: 'ts-loader',
@@ -74,12 +81,13 @@ module.exports = (env, argv) => {
       // If the plugin isn't installed, leave minimizer undefined to use webpack's default
       minimizer: (!isDev && TerserPlugin) ? [
         new TerserPlugin({
+          parallel: true,
           extractComments: false,
           terserOptions: {
             compress: {
               drop_console: true,
               drop_debugger: true,
-              pure_funcs: ['console.info','console.debug','console.trace']
+              pure_funcs: ['console.log','console.info','console.debug','console.trace','console.warn','console.error']
             },
           },
         })
@@ -87,7 +95,7 @@ module.exports = (env, argv) => {
       splitChunks: false, // keep each entry as a single file to avoid chunk loading in MV3
       runtimeChunk: false,
       providedExports: true,
-      usedExports: false // avoid over-aggressive tree-shaking on entry modules
+      usedExports: true // let Terser strip dead exports
     },
     performance: {
       hints: false

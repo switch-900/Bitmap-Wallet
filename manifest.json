@@ -3,15 +3,15 @@
   "name": "BitmapWallet",
   "version": "0.1.2",
   "description": "Lightweight Bitcoin wallet extension for Taproot, Ordinals, Bitmaps, and more.",
-  "permissions": ["storage", "alarms", "tabs"],
+  "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://mempool.space/*",
     "https://*.mempool.space/*",
+    "https://blockstream.info/*",
+    "https://*.blockstream.info/*",
     "https://ordinals.com/*",
     "https://*.ordinals.com/*",
-    "https://blockchain.info/*",
-    "https://api-mainnet.magiceden.dev/*",
-    "https://*.magiceden.dev/*"
+    "https://blockchain.info/*"
   ],
   "background": {
     "service_worker": "dist/background.js"
@@ -35,7 +35,11 @@
     "128": "public/store_icon_128x128.png"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; connect-src 'self' https://mempool.space https://*.mempool.space https://ordinals.com https://*.ordinals.com https://blockchain.info https://api-mainnet.magiceden.dev https://*.magiceden.dev wss://mempool.space wss://*.mempool.space; img-src 'self' data: https://ordinals.com https://*.ordinals.com https://img-cdn.magiceden.dev https://media.cdn.magiceden.dev; media-src 'self' https://ordinals.com https://*.ordinals.com data:; frame-src 'self' https://ordinals.com https://*.ordinals.com blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+    "extension_pages": "default-src 'self'; connect-src 'self' https://mempool.space https://*.mempool.space https://blockstream.info https://*.blockstream.info https://ordinals.com https://*.ordinals.com https://blockchain.info wss://mempool.space wss://*.mempool.space; img-src 'self' data: https://ordinals.com https://*.ordinals.com; media-src 'self' https://ordinals.com https://*.ordinals.com data:; frame-src 'self' https://ordinals.com https://*.ordinals.com blob:; script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    "sandbox": "sandbox allow-scripts; default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; frame-src blob:"
+  },
+  "sandbox": {
+    "pages": ["public/sandbox.html"]
   },
   "web_accessible_resources": [
     {

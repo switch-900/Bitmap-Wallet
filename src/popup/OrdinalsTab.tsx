@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState, Suspense } from 'react';
 import { buildInscriptionId, fetchInscriptionContent, parseBitmapOrParcelContent } from '../utils/inscriptions';
 import { groupInscriptionsBySatRanges, formatInscriptionGroup, type GroupedInscriptions } from '../utils/inscriptionGrouping';
 import { searchInscriptions } from '../utils/assetDb';
-import VaultPadlock from './components/VaultPadlock';
 import InscriptionModal from './components/InscriptionModal';
 // Lazy-load the bitmap renderer to keep initial popup bundle small
 const BitmapRenderer = React.lazy(() => import('../bitmap/BitmapRenderer'));
@@ -214,14 +213,9 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
       </div>
 
       {utxosWithInscriptions.length === 0 ? (
-        <div style={{ 
-          textAlign: 'center', 
-          padding: '40px 20px',
-          opacity: 0.7,
-        }}>
-          <div style={{ fontSize: 48, marginBottom: 12 }}>📜</div>
-          <div style={{ fontSize: 16, marginBottom: 8 }}>No inscriptions found</div>
-          <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+        <div className="card empty-state">
+          <div className="empty-title">No inscriptions found</div>
+          <div className="empty-desc">
             Inscriptions will appear here when you receive them
           </div>
         </div>
@@ -250,33 +244,14 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
             
             // Add grouping header if UTXO has multiple inscriptions
             const groupHeader = grouping && grouping.totalInscriptions > 1 ? (
-              <div style={{
-                gridColumn: 'span 2',
-                padding: 12,
-                background: grouping.hasAnyReinscriptions 
-                  ? 'linear-gradient(135deg, rgba(236, 72, 153, 0.08), rgba(251, 207, 232, 0.08))' 
-                  : 'linear-gradient(135deg, rgba(59, 130, 246, 0.08), rgba(147, 197, 253, 0.08))',
-                border: `1px solid ${grouping.hasAnyReinscriptions ? 'rgba(236, 72, 153, 0.3)' : 'rgba(59, 130, 246, 0.3)'}`,
-                borderRadius: 10,
-                fontSize: 12,
-                fontWeight: 600,
-                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.1)',
-              }}>
+              <div className={`inscription-group-header ${grouping.hasAnyReinscriptions ? 'reinscription' : 'standard'}`}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                   <span className="mono" style={{ fontSize: 11, opacity: 0.9, fontWeight: 500 }}>
                     {u.txid.slice(0, 12)}\u2026:{u.vout}
                   </span>
                   {grouping.hasAnyReinscriptions && (
-                    <span style={{ 
-                      background: 'linear-gradient(135deg, #ec4899, #f472b6)', 
-                      color: 'white', 
-                      padding: '3px 8px', 
-                      borderRadius: 6, 
-                      fontSize: 10,
-                      fontWeight: 700,
-                      boxShadow: '0 2px 6px rgba(236, 72, 153, 0.3)',
-                    }}>
-                      🔄 Re-inscriptions
+                    <span className="reinscription-badge">
+                      Re-inscriptions
                     </span>
                   )}
                 </div>
@@ -370,18 +345,8 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                     cursor: 'pointer',
                     position: 'relative',
                     outline: selectionMode && isSelected ? '3px solid var(--accent)' : undefined,
-                    transition: 'transform 0.2s ease, box-shadow 0.2s ease',
-                  }}
-                  onMouseEnter={(e) => {
-                    const overlay = e.currentTarget.querySelector('.inscription-overlay') as HTMLElement;
-                    if (overlay) overlay.style.opacity = '1';
-                  }}
-                  onMouseLeave={(e) => {
-                    const overlay = e.currentTarget.querySelector('.inscription-overlay') as HTMLElement;
-                    if (overlay) overlay.style.opacity = '0';
                   }}
                 >
-                  <VaultPadlock outpoint={outpoint} style={{ top: 8, left: 8 }} />
                   {selectionMode && (
                     <label
                       onClick={(e) => { e.stopPropagation(); onToggleSelect && onToggleSelect(outpoint); }}
@@ -391,42 +356,16 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
                     </label>
                   )}
                   {/* Minimal top badge overlay */}
-                  <div style={{ 
-                    position: 'absolute',
-                    top: 8,
-                    left: selectionMode ? 48 : 8,
-                    right: selectionMode ? 48 : 8,
-                    zIndex: 2,
-                    display: 'flex',
-                    gap: 4,
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    pointerEvents: 'none'
-                  }}>
+                  <div className={`inscription-badge-bar${selectionMode ? ' selection-mode' : ''}`}>
                     {metaBadge && <span className="badge" style={{ fontSize: 10, padding: '2px 6px', background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)' }}>{metaBadge}</span>}
                     {rareSats.length > 0 && (
-                      <span className="badge" style={{ fontSize: 10, padding: '2px 6px', background: 'rgba(147, 51, 234, 0.9)', color: 'white', backdropFilter: 'blur(4px)' }}>
+                      <span className="badge badge-rare" style={{ fontSize: 10, padding: '2px 6px', backdropFilter: 'blur(4px)' }}>
                         {pickRareIcon(rareSats[0])} {rareSats.length}
                       </span>
                     )}
                   </div>
                   {/* Bottom overlay with details - expands on hover */}
-                  <div 
-                    className="inscription-overlay"
-                    style={{
-                      position: 'absolute',
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
-                      background: 'linear-gradient(to top, rgba(0,0,0,0.9) 0%, rgba(0,0,0,0.7) 70%, transparent 100%)',
-                      backdropFilter: 'blur(8px)',
-                      padding: '24px 8px 8px 8px',
-                      zIndex: 2,
-                      opacity: 0,
-                      transition: 'opacity 0.2s ease',
-                      pointerEvents: 'none'
-                    }}
-                  >
+                  <div className="inscription-overlay">
                     <code className="mono" style={{ 
                       fontSize: 9, 
                       display: 'block',
@@ -575,27 +514,7 @@ export default function OrdinalsTab({ utxoData, selectionMode = false, selectedK
   );
 }
 
-function pickRareIcon(cat: string): string {
-  // Map based on RareIcons.md cheat sheet
-  if (/Mythic/i.test(cat)) return '🔮';
-  if (/Legendary/i.test(cat)) return '👑';
-  if (/Epic/i.test(cat)) return '💎';
-  if (/Rare$/.test(cat)) return '💠';
-  if (/Uncommon/.test(cat)) return '⚪';
-  if (/Nakamoto/i.test(cat)) return '👤';
-  if (/Pizza/i.test(cat)) return '🍕';
-  if (/Silk Road/i.test(cat)) return '🌐';
-  if (/JPEG/i.test(cat)) return '📸';
-  if (/Hitman/i.test(cat)) return '🎯';
-  if (/Vintage/i.test(cat)) return '🏺';
-  if (/Jan 2009/i.test(cat)) return '📅';
-  if (/2009/.test(cat)) return '📆';
-  if (/Omega/i.test(cat)) return 'Ω';
-  if (/Alpha/i.test(cat)) return '🅰️';
-  if (/Palindromes.*Perfect/i.test(cat)) return '✨';
-  if (/Palindromes.*Uniform/i.test(cat)) return '🎭';
-  if (/Palindromes 2 Digit/i.test(cat)) return '🔢';
-  if (/Palindromes 3 Digit/i.test(cat)) return '🔢🔢';
-  if (/Rodarmor Names/i.test(cat)) return '🏷️';
-  return '💎';
+function pickRareIcon(_cat: string): string {
+  // Icons removed for clean UI — category name is shown instead
+  return '';
 }

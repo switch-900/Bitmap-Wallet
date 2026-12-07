@@ -12,52 +12,65 @@ import { fetchUtxosByNetwork } from '../api';
 import { buildPsbt } from './core';
 import { AssetToSend, NetworkName, SpendInput, SpendOutput, detectNetworkFromAddress } from './types';
 import { checkUtxoForAssets } from '../utxoFilter';
+import { P2TR_DUST, P2TR_INPUT_VBYTES, P2TR_OUTPUT_VBYTES, TX_OVERHEAD_VBYTES } from '../constants';
+
+interface WalletStateForFees {
+  utxos: Record<string, { txid: string; vout: number; value: number; address: string; status: string; classification: string }>;
+}
 
 // Build PSBT to send assets with strict protection rules
 export async function buildAssetSendPsbt(
   changeAddress: string,
   assets: AssetToSend[],
   feerate = 1,
-  network: NetworkName = 'mainnet'
+  network: NetworkName = 'mainnet',
+  walletState?: WalletStateForFees | null,
 ): Promise<bitcoin.Psbt> {
   if (!assets.length) throw new Error('No assets to send');
   
   const inferred: NetworkName = detectNetworkFromAddress(changeAddress) || network;
   const netName: NetworkName = inferred;
   
-  // Fetch all UTXOs for the change address to find spendables for fees
-  const allUtxos = await fetchUtxosByNetwork(changeAddress, netName);
-  
   // Create a set of asset outpoints to exclude from fee payment
   const assetOutpoints = new Set(assets.map(a => `${a.txid}:${a.vout}`));
-  
-  // Find spendable UTXOs (no inscriptions/runes/alkanes/rare sats) for paying fees
+
+  // Find spendable UTXOs for paying fees — prefer HD wallet state (full address coverage)
   const spendables: Array<{ txid: string; vout: number; value: number }> = [];
-  const LIMIT = 30;
-  for (const u of allUtxos.slice(0, LIMIT)) {
-    const outpoint = `${u.txid}:${u.vout}`;
-    
-    // Skip if this is one of the assets we're sending
-    if (assetOutpoints.has(outpoint)) continue;
-    
-    let hasAssets = false;
-    try {
-      if (netName === 'mainnet') {
-        // Use comprehensive asset detection (inscriptions, runes, alkanes, rare sats)
-        const analysis = await checkUtxoForAssets(u.txid, u.vout, u.value);
-        if (analysis && (
-          analysis.hasInscriptions ||
-          analysis.hasRunes ||
-          analysis.hasAlkanes ||
-          analysis.hasRareSats
-        )) {
-          hasAssets = true;
-        }
-      }
-    } catch {}
-    
-    if (!hasAssets) {
+
+  if (walletState && Object.keys(walletState.utxos).length > 0) {
+    // HD path: use all cardinal UTXOs across every address
+    for (const u of Object.values(walletState.utxos)) {
+      if (u.status !== 'unspent') continue;
+      if (u.classification !== 'cardinal') continue;
+      if (assetOutpoints.has(`${u.txid}:${u.vout}`)) continue;
       spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+    }
+    // Prefer larger UTXOs first to minimise input count
+    spendables.sort((a, b) => b.value - a.value);
+  } else {
+    // Legacy fallback: fetch UTXOs for the single change address
+    const allUtxos = await fetchUtxosByNetwork(changeAddress, netName);
+    const LIMIT = 30;
+    for (const u of allUtxos.slice(0, LIMIT)) {
+      const outpoint = `${u.txid}:${u.vout}`;
+      if (assetOutpoints.has(outpoint)) continue;
+      let hasAssets = false;
+      try {
+        if (netName === 'mainnet') {
+          const analysis = await checkUtxoForAssets(u.txid, u.vout, u.value);
+          if (analysis && (
+            analysis.hasInscriptions ||
+            analysis.hasRunes ||
+            analysis.hasAlkanes ||
+            analysis.hasRareSats
+          )) {
+            hasAssets = true;
+          }
+        }
+      } catch {}
+      if (!hasAssets) {
+        spendables.push({ txid: u.txid, vout: u.vout, value: u.value });
+      }
     }
   }
   
@@ -65,10 +78,10 @@ export async function buildAssetSendPsbt(
     throw new Error('No spendable UTXOs available to pay network fees. Asset UTXOs cannot be used for fees.');
   }
   
-  const DUST = 330;
-  const IN_VB = 58; // P2TR input
-  const OUT_VB = 43; // P2TR output
-  const BASE_VB = 10;
+  const DUST = P2TR_DUST;
+  const IN_VB = P2TR_INPUT_VBYTES; // P2TR input
+  const OUT_VB = P2TR_OUTPUT_VBYTES; // P2TR output
+  const BASE_VB = TX_OVERHEAD_VBYTES;
   
   // Calculate outputs: one per asset + potential change
   const assetOutputCount = assets.length;

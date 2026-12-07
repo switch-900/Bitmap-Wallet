@@ -26,7 +26,7 @@ interface TargetUtxo {
 export default function InscriptionBuilder({ 
   utxoData, 
   address,
-  changeAddress 
+  changeAddress: _changeAddress 
 }: { 
   utxoData: any[]; 
   address: string;
@@ -41,7 +41,7 @@ export default function InscriptionBuilder({
   });
   const [customPostage, setCustomPostage] = useState<number | null>(null);
   const [destination, setDestination] = useState<string>('');
-  const [paymentUtxos, setPaymentUtxos] = useState<string[]>([]);
+  const [paymentUtxos] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
 
   // Calculated postage value
@@ -187,17 +187,17 @@ export default function InscriptionBuilder({
 
   if (reviewing) {
     return (
-      <div className="card">
-        <h2>📋 Review Inscription</h2>
+      <div className="card inscription-builder">
+        <h2>Review Inscription</h2>
         
         {/* Type */}
         <div className="section">
           <div className="label">Type</div>
           <div className="value">
             {type === 'reinscription' ? (
-              <span className="badge">♻️ Reinscription</span>
+              <span className="badge">Reinscription</span>
             ) : (
-              <span className="badge">✏️ New Inscription</span>
+              <span className="badge">New Inscription</span>
             )}
           </div>
         </div>
@@ -241,7 +241,7 @@ export default function InscriptionBuilder({
             <>
               <div className="label">Encoding</div>
               <div className="value">
-                <span className="badge">🗜️ {metadata.encoding}</span>
+                <span className="badge">{metadata.encoding}</span>
               </div>
             </>
           )}
@@ -283,7 +283,7 @@ export default function InscriptionBuilder({
 
         {/* Postage */}
         <div className="section">
-          <div className="label">💎 Postage</div>
+          <div className="label">Postage</div>
           <div className="value">
             {effectivePostage} sats
             {type === 'reinscription' && !customPostage && (
@@ -301,7 +301,7 @@ export default function InscriptionBuilder({
 
         {/* Destination */}
         <div className="section">
-          <div className="label">📍 Destination</div>
+          <div className="label">Destination</div>
           <div className="value mono" style={{ fontSize: '12px', wordBreak: 'break-all' }}>
             {destination || address}
             {!destination && (
@@ -334,16 +334,16 @@ export default function InscriptionBuilder({
         </div>
 
         <div className="row mt-16" style={{ gap: '12px' }}>
-          <button onClick={() => setReviewing(false)}>← Back</button>
-          <button onClick={handleConfirm} className="primary">✓ Confirm & Sign</button>
+          <button onClick={() => setReviewing(false)}>Back</button>
+          <button onClick={handleConfirm} className="primary">Confirm & Sign</button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="card">
-      <h2>✏️ Inscription Builder</h2>
+    <div className="card inscription-builder">
+      <h2>Inscription Builder</h2>
 
       {/* Type Selection */}
       <div className="section">
@@ -353,13 +353,13 @@ export default function InscriptionBuilder({
             className={type === 'new' ? 'selected' : ''}
             onClick={() => setType('new')}
           >
-            ✏️ New Inscription
+            New Inscription
           </button>
           <button 
             className={type === 'reinscription' ? 'selected' : ''}
             onClick={() => setType('reinscription')}
           >
-            ♻️ Reinscription
+            Reinscription
           </button>
         </div>
       </div>
@@ -436,7 +436,7 @@ export default function InscriptionBuilder({
 
       {/* Encoding */}
       <div className="section">
-        <div className="label">🗜️ Encoding</div>
+        <div className="label">Encoding</div>
         <div className="row" style={{ gap: '8px' }}>
           <button 
             className={metadata.encoding === 'none' ? 'selected' : ''}
@@ -493,7 +493,7 @@ export default function InscriptionBuilder({
 
       {/* Postage */}
       <div className="section">
-        <div className="label">💎 Postage (sats, min 546)</div>
+        <div className="label">Postage (sats, min 546)</div>
         {type === 'reinscription' && targetUtxo && !customPostage ? (
           <div>
             <input 
@@ -534,7 +534,7 @@ export default function InscriptionBuilder({
 
       {/* Destination */}
       <div className="section">
-        <div className="label">📍 Destination Address (optional)</div>
+        <div className="label">Destination Address (optional)</div>
         <input 
           type="text"
           placeholder="Leave empty for wallet address"
@@ -553,7 +553,7 @@ export default function InscriptionBuilder({
 
       <div className="row mt-16">
         <button onClick={handleReview} className="primary">
-          Review →
+          Review
         </button>
       </div>
     </div>

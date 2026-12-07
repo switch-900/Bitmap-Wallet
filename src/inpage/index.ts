@@ -79,7 +79,7 @@ class BitmapWalletProvider {
           if (errorMsg.includes('context invalidated') || errorMsg.includes('Extension error')) {
             this.isContextValid = false;
             // Fail all pending requests
-            this.pending.forEach((pending, id) => {
+            this.pending.forEach((pending, _id) => {
               pending.reject(new Error('Extension context lost. Please reload the page.'));
             });
             this.pending.clear();
@@ -154,7 +154,7 @@ class BitmapWalletProvider {
           setTimeout(() => toast.remove(), 300);
         }, 10000);
       }
-    } catch (e) {
+    } catch {
       // Silent fail for notification
     }
   }
@@ -194,11 +194,21 @@ class BitmapWalletProvider {
   // Convenience helpers
   requestAccounts(): Promise<string[]> { return this.request({ method: 'requestAccounts' }); }
   getAddress(): Promise<string> { return this.request({ method: 'getAddress' }); }
+  /** Request a fresh, never-before-used receive address (HD address rotation). */
+  getNewAddress(): Promise<string> { return this.request({ method: 'getNewAddress' }); }
+  /** Get the current payment address (for BTC sends). */
+  getPaymentAddress(): Promise<string> { return this.request({ method: 'getPaymentAddress' }); }
+  /** Get a separate address designated for receiving inscriptions/ordinals. */
+  getOrdinalsAddress(): Promise<string> { return this.request({ method: 'getOrdinalsAddress' }); }
   getPublicKey(): Promise<string> { return this.request({ method: 'getPublicKey' }); }
   getAccounts(): Promise<string[]> { return this.request({ method: 'getAccounts' }); }
   getBalance(): Promise<number> { return this.request({ method: 'getBalance' }); }
   getNetwork(): Promise<{ chain: string; network: string }> { return this.request({ method: 'getNetwork' }); }
-  signMessage(message: string): Promise<string> { return this.request({ method: 'signMessage', params: { message } }); }
+  signMessage(msgOrOpts: string | { message?: string; msg?: string; address?: string; protocol?: string }): Promise<string> {
+    // Normalize: accept both signMessage("string") and signMessage({ message, address, protocol })
+    const message = typeof msgOrOpts === 'string' ? msgOrOpts : (msgOrOpts?.message ?? msgOrOpts?.msg ?? '');
+    return this.request({ method: 'signMessage', params: { message } });
+  }
   // Sign a PSBT (accepts both hex and base64, returns same format as input)
   signPsbt(psbtHexOrBase64: string): Promise<string> { return this.request({ method: 'signPsbt', params: { psbt: psbtHexOrBase64 } }); }
   // One-shot: sign, finalize, and broadcast in a single approval (accepts both hex and base64)
@@ -239,6 +249,14 @@ class BitmapWalletProvider {
     return this.request({ method: 'buildSend', params: { toAddress, amountSats, feerate } });
   }
 
+  // High-level send: builds, signs, and broadcasts in one call
+  sendBitcoin(toAddress: string, amountSats: number, options?: { feerate?: number }): Promise<{ txid: string; hex: string }> {
+    return this.request({ method: 'sendBitcoin', params: { toAddress, amountSats, feerate: options?.feerate ?? 1 } });
+  }
+  sendInscription(toAddress: string, inscriptionId: string, options?: { feerate?: number }): Promise<{ txid: string; hex: string }> {
+    return this.request({ method: 'sendInscription', params: { toAddress, inscriptionId, feerate: options?.feerate ?? 1 } });
+  }
+
   // Data helpers
   getUtxos(): Promise<Array<{ txid: string; vout: number; value: number }>> {
     return this.request({ method: 'getUtxos' });
@@ -251,14 +269,8 @@ class BitmapWalletProvider {
   }
 
   // Asset/category helpers
-  getRareSats(): Promise<Array<{ txid: string; vout: number; hasRareSats: boolean; rarities?: any }>> {
-    return this.request({ method: 'getRareSats' });
-  }
   getBitmaps(): Promise<Array<{ txid: string; vout: number; inscriptionId: string; kind: 'bitmap'|'parcel'; bitmapNumber: number; parcelNumber?: number; imageUrl: string }>> {
     return this.request({ method: 'getBitmaps' });
-  }
-  getAlkanes(): Promise<Array<{ txid: string; vout: number }>> {
-    return this.request({ method: 'getAlkanes' });
   }
   getRunes(): Promise<Array<{ txid: string; vout: number; runes: Record<string, any> }>> {
     return this.request({ method: 'getRunes' });

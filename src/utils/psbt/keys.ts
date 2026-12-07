@@ -1,17 +1,29 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import * as bip32 from 'bip32';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import { ecc } from '../ecc'; // shared ECC init
 import { NetworkName, getNetwork } from './types';
 
-bitcoin.initEccLib(ecc as any);
-
-export function deriveTaprootKeypairFromSeed(seed: Buffer, accountIndex = 0, networkName: NetworkName = 'mainnet') {
+/**
+ * Derive a Taproot keypair from a seed.
+ *
+ * UPDATED: now supports branchIndex (0=receive, 1=change) and addressIndex
+ * for HD multi-address wallets. Defaults maintain backward compatibility
+ * (branch 0, index 0 = legacy single-address behavior).
+ */
+export function deriveTaprootKeypairFromSeed(
+  seed: Buffer,
+  accountIndex = 0,
+  networkName: NetworkName = 'mainnet',
+  branchIndex: 0 | 1 = 0,
+  addressIndex: number = 0
+) {
   const bip32Factory = (bip32 as any).BIP32Factory(ecc);
   const root = bip32Factory.fromSeed(seed);
   const coinType = networkName === 'testnet' ? 1 : 0;
-  const node = root.derivePath(`m/86'/${coinType}'/${accountIndex}'/0/0`);
+  const path = `m/86'/${coinType}'/${accountIndex}'/${branchIndex}/${addressIndex}`;
+  const node = root.derivePath(path);
   const xOnlyPubkey = node.publicKey.slice(1, 33);
-  return { node, xOnlyPubkey };
+  return { node, xOnlyPubkey, path };
 }
 
 export function p2trOutputForNode(node: any, networkName: NetworkName = 'mainnet'): { script: Buffer; address: string } {
@@ -22,12 +34,25 @@ export function p2trOutputForNode(node: any, networkName: NetworkName = 'mainnet
   return { script: p2tr.output, address: p2tr.address };
 }
 
+/**
+ * Find the best signing node for a PSBT from candidate account indexes.
+ *
+ * UPDATED: Now also scans multiple address indexes within each account
+ * to support HD multi-address wallets. The maxAddressIndex parameter
+ * controls how far to scan on each branch (receive + change).
+ *
+ * Priority:
+ * 1. tapBip32Derivation metadata in inputs (exact path match)
+ * 2. Scanning candidateIndexes × branch × addressIndex for script match
+ * 3. Fallback to first candidate at /0/0
+ */
 export function pickSigningNodeForPsbt(
   psbt: bitcoin.Psbt,
   seed: Buffer,
   networkName: NetworkName,
-  candidateIndexes: number[]
-): { node: any; accountIndex: number; matched: boolean; expectedAddress: string } {
+  candidateIndexes: number[],
+  maxAddressIndex: number = 20
+): { node: any; accountIndex: number; matched: boolean; expectedAddress: string; path: string } {
   const bip32Factory = (bip32 as any).BIP32Factory(ecc);
   const root = bip32Factory.fromSeed(seed);
   const coinType = networkName === 'testnet' ? 1 : 0;
@@ -37,7 +62,7 @@ export function pickSigningNodeForPsbt(
     .map((i: any) => i?.witnessUtxo?.script)
     .filter((b: any) => Buffer.isBuffer(b));
 
-  // Prefer derivation metadata when present: try to derive the exact node from tapBip32Derivation.path
+  // 1. Prefer derivation metadata when present
   for (const inp of inputs) {
     const tbd: Array<any> = Array.isArray(inp?.tapBip32Derivation) ? inp.tapBip32Derivation : [];
     for (const d of tbd) {
@@ -47,31 +72,40 @@ export function pickSigningNodeForPsbt(
         const node = root.derivePath(path);
         const { script, address } = p2trOutputForNode(node, networkName);
         if (witnessScripts.some(ws => ws?.equals(script))) {
-          // Try to parse account index m/86'/{coin}'/{account}'/...
           let acct = -1;
           const m = path.match(/^m\/86'\/\d+'\/(\d+)'\//);
           if (m && m[1]) acct = Number(m[1]);
-          return { node, accountIndex: acct, matched: true, expectedAddress: address };
+          return { node, accountIndex: acct, matched: true, expectedAddress: address, path };
         }
       } catch {}
     }
   }
 
-  let best: { node: any; idx: number; matches: number; address: string } | null = null;
-  for (const idx of candidateIndexes) {
-    const node = root.derivePath(`m/86'/${coinType}'/${idx}'/0/0`);
-    const { script, address } = p2trOutputForNode(node, networkName);
-    const matches = witnessScripts.filter((ws) => ws?.equals(script)).length;
-    if (!best || matches > best.matches) best = { node, idx, matches, address };
+  // 2. Scan candidate account indexes × branch × address index
+  let best: { node: any; idx: number; matches: number; address: string; path: string } | null = null;
+  for (const acctIdx of candidateIndexes) {
+    for (const branch of [0, 1] as const) {
+      for (let addrIdx = 0; addrIdx <= maxAddressIndex; addrIdx++) {
+        const path = `m/86'/${coinType}'/${acctIdx}'/${branch}/${addrIdx}`;
+        const node = root.derivePath(path);
+        const { script, address } = p2trOutputForNode(node, networkName);
+        const matches = witnessScripts.filter((ws) => ws?.equals(script)).length;
+        if (matches > 0 && (!best || matches > best.matches)) {
+          best = { node, idx: acctIdx, matches, address, path };
+        }
+      }
+    }
   }
   if (best) {
-    return { node: best.node, accountIndex: best.idx, matched: best.matches > 0, expectedAddress: best.address };
+    return { node: best.node, accountIndex: best.idx, matched: best.matches > 0, expectedAddress: best.address, path: best.path };
   }
-  // Fallback to first candidate if none provided
+
+  // 3. Fallback to first candidate at /0/0
   const fallbackIdx = candidateIndexes[0] ?? 0;
+  const fallbackPath = `m/86'/${coinType}'/${fallbackIdx}'/0/0`;
   const { node } = deriveTaprootKeypairFromSeed(seed, fallbackIdx, networkName);
   const { address } = p2trOutputForNode(node, networkName);
-  return { node, accountIndex: fallbackIdx, matched: false, expectedAddress: address };
+  return { node, accountIndex: fallbackIdx, matched: false, expectedAddress: address, path: fallbackPath };
 }
 
 function tapTweakHash(pubKey: Buffer, h?: Buffer) {

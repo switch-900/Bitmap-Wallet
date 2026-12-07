@@ -42,7 +42,7 @@ export async function buildPsbt(inputs: SpendInput[], outputs: SpendOutput[], op
     // Validate address matches network before adding output
     try {
       bitcoin.address.toOutputScript(out.address, network);
-    } catch (e) {
+    } catch {
       throw new Error(`Address ${out.address} not valid for ${opts.network || 'mainnet'}`);
     }
     psbt.addOutput({ address: out.address, value: out.value });

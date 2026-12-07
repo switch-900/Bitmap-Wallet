@@ -8,7 +8,7 @@
  * - Signing: signMessage(), signPsbt(), signPsbts()
  * - Broadcasting: pushPsbt(), pushTx()
  * - Inscriptions: getInscriptions(), detectBitmaps()
- * - Runes: getRunes(), getRareSats()
+ * - Runes: getRunes()
  * - Sending: sendBitcoin(), sendInscription()
  * - Fees: getFeeRate()
  * - Events: accountsChanged, networkChanged, disconnect
@@ -16,7 +16,22 @@
  * EIP-1193 compatible request({method, params}) interface
  */
 
-import BaseWalletProvider from './01-base-provider.js';
+import { BaseWalletProvider } from './01-base-provider.js';
+
+/* ------------------------------------------------------------------ */
+/*  Debug guard – only logs when the debug token is explicitly set     */
+/* ------------------------------------------------------------------ */
+const _debugToken = Object.freeze({ __nexusWalletDebugEnabled: true });
+function debugLog(...args) {
+  if (typeof window !== 'undefined' && window.__nexusWalletDebugEnabled === _debugToken.__nexusWalletDebugEnabled) {
+    console.log('[BitmapWallet]', ...args);
+  }
+}
+function debugWarn(...args) {
+  if (typeof window !== 'undefined' && window.__nexusWalletDebugEnabled === _debugToken.__nexusWalletDebugEnabled) {
+    console.warn('[BitmapWallet]', ...args);
+  }
+}
 
 export class BitmapWalletProvider extends BaseWalletProvider {
   constructor() {
@@ -28,7 +43,14 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     // note: this.walletInstance is expected to be the inpage provider when available
     this.walletInstance = (typeof window !== 'undefined' && window.bitmapWallet) ? window.bitmapWallet : null;
     this.isConnected = !!this.walletInstance?.isConnected;
-    this.address = this.isConnected ? (this.walletInstance.getAddress ? this.walletInstance.getAddress() : null) : null;
+
+    // Guard: getAddress() may return a Promise – only cache if it's a plain string
+    if (this.isConnected && this.walletInstance?.getAddress) {
+      const result = this.walletInstance.getAddress();
+      this.address = typeof result === 'string' ? result : null;
+    } else {
+      this.address = null;
+    }
   }
 
   // Override isInstalled to check for BitmapWallet specifically
@@ -112,25 +134,28 @@ export class BitmapWalletProvider extends BaseWalletProvider {
         return await this.getSpendableUtxos(params?.address || params);
       case 'getRunes':
         return await this.getRunes(params?.address || params);
-      case 'getRareSats':
-        return await this.getRareSats(params?.address || params);
       case 'sendBitcoin':
         return await this.sendBitcoin(params?.toAddress, params?.satoshis, params?.options);
       case 'sendInscription':
         return await this.sendInscription(params?.address, params?.inscriptionId, params?.options);
       case 'detectBitmaps':
         return await this.detectBitmaps();
-      default:
-        // If underlying inpage provider has request, forward
-        if (this.walletInstance && typeof this.walletInstance.request === 'function') {
+      default: {
+        // Only forward explicitly allowed methods to prevent misuse
+        const ALLOWED_PASSTHROUGH_METHODS = new Set([
+          'getPublicKey', 'getUtxos', 'getSpendableUtxos', 'getFeeRate',
+          'detectBitmaps', 'getRunes', 'getRareSats', 'getAccounts',
+        ]);
+        if (this.walletInstance && typeof this.walletInstance.request === 'function' && ALLOWED_PASSTHROUGH_METHODS.has(method)) {
           return await this.walletInstance.request({ method, params });
         }
         throw new Error(`Unsupported method: ${method}`);
+      }
     }
   }
 
   async connect(options = {}) {
-    console.log('🔌 BitmapWalletProvider.connect() called', { hasInstance: !!this.walletInstance });
+    debugLog('🔌 connect() called', { hasInstance: !!this.walletInstance });
     
     // Check if wallet is installed
     if (!this.walletInstance) {
@@ -142,19 +167,19 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     
     // If inpage provider exposes connect, use it
     if (typeof this.walletInstance.connect === 'function') {
-      console.log('🔌 Calling window.bitmapWallet.connect()...');
+      debugLog('🔌 Calling window.bitmapWallet.connect()...');
       const res = await this.walletInstance.connect(options);
-      console.log('✅ window.bitmapWallet.connect() result:', res);
+      debugLog('✅ connect() result:', res);
       this.isConnected = true;
       
       // Try to get address
       try {
         this.address = await this.getAddress();
-        console.log('✅ Got address:', this.address);
+        debugLog('✅ Got address:', this.address);
       } catch (e) {
-        console.warn('⚠️ Could not get address after connect:', e);
+        debugWarn('⚠️ Could not get address after connect:', e);
       }
-      
+
       // Return result with address field for dev-loader-simple
       return {
         ...res,
@@ -165,9 +190,9 @@ export class BitmapWalletProvider extends BaseWalletProvider {
 
     // If inpage provider has requestAccounts (EIP-1193 pattern)
     if (typeof this.walletInstance.requestAccounts === 'function') {
-      console.log('🔌 Calling window.bitmapWallet.requestAccounts()...');
+      debugLog('🔌 Calling requestAccounts()...');
       const accounts = await this.walletInstance.requestAccounts();
-      console.log('✅ requestAccounts() result:', accounts);
+      debugLog('✅ requestAccounts() result:', accounts);
       this.isConnected = true;
       this.address = Array.isArray(accounts) ? accounts[0] : accounts;
       return {
@@ -178,15 +203,15 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     }
 
     // Fallback: assume already connected if wallet instance exists
-    console.log('⚠️ BitmapWallet has no connect() or requestAccounts() - assuming already connected');
+    debugLog('⚠️ No connect() or requestAccounts() — assuming already connected');
     this.isConnected = true;
     
     // Try to get address
     try {
       this.address = await this.getAddress();
-      console.log('✅ Got address:', this.address);
+      debugLog('✅ Got address:', this.address);
     } catch (e) {
-      console.warn('⚠️ Could not get address:', e);
+      debugWarn('⚠️ Could not get address:', e);
       throw new Error('BitmapWallet: Could not retrieve address. Wallet may not be connected.');
     }
     
@@ -247,8 +272,10 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     return [];
   }
 
-  async signMessage({ address, message, protocol = 'BIP322' } = {}) {
-    if (this.walletInstance?.signMessage) return await this.walletInstance.signMessage({ address, message, protocol });
+  async signMessage(msgOrOpts) {
+    // Normalize: accept both signMessage("string") and signMessage({ message, address, protocol })
+    const message = typeof msgOrOpts === 'string' ? msgOrOpts : (msgOrOpts?.message ?? msgOrOpts?.msg ?? '');
+    if (this.walletInstance?.signMessage) return await this.walletInstance.signMessage(message);
     throw new Error('signMessage not available');
   }
 
@@ -268,8 +295,16 @@ export class BitmapWalletProvider extends BaseWalletProvider {
 
   async _getBitcoinJs() {
     if (typeof window !== 'undefined' && window.bitcoin?.Psbt) return window.bitcoin;
-    const mod = await import('bitcoinjs-lib');
-    return mod;
+    // BitcoinLib may be loaded by an async inscription loader
+    if (typeof window !== 'undefined' && window.BitcoinLib?.Psbt) return window.BitcoinLib;
+    // Wait briefly for async loader (up to 3 s)
+    for (let i = 0; i < 30; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      if (typeof window !== 'undefined' && (window.bitcoin?.Psbt || window.BitcoinLib?.Psbt)) {
+        return window.bitcoin?.Psbt ? window.bitcoin : window.BitcoinLib;
+      }
+    }
+    throw new Error('bitcoinjs-lib not available — ensure it is loaded on the page');
   }
 
   async _convertPsbtString(psbtStr, toFormat /* 'hex' | 'base64' */) {
@@ -358,7 +393,7 @@ export class BitmapWalletProvider extends BaseWalletProvider {
           payload = psbtObj.extractTransaction().toHex();
         } catch (e) {
           // If extraction fails, try to push as-is
-          console.warn('⚠️ Could not extract transaction from PSBT, pushing as-is:', e);
+          debugWarn('⚠️ Could not extract transaction from PSBT, pushing as-is:', e);
         }
       }
       return await this.walletInstance.pushPsbt(payload);
@@ -409,6 +444,8 @@ export class BitmapWalletProvider extends BaseWalletProvider {
   }
 
   async sendBitcoin(toAddress, satoshis, options = {}) {
+    this.requireConnected();
+    BaseWalletProvider.validateSendParams(toAddress, satoshis);
     if (this.walletInstance?.sendBitcoin) return await this.walletInstance.sendBitcoin(toAddress, satoshis, options);
     throw new Error('sendBitcoin not available');
   }
@@ -429,7 +466,7 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     const handlers = this._events.get(event);
     if (!handlers) return;
     for (const h of handlers) {
-      try { h(data); } catch (e) { console.error('bitmapwallet event handler error', e); }
+      try { h(data); } catch (e) { debugWarn('event handler error', e); }
     }
   }
 }

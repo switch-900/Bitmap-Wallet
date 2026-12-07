@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; sandbox allow-scripts;">
+  <title>Inscription Sandbox</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; color: #fff; font-family: monospace; }
+    #container { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+    #container img, #container video, #container audio { max-width: 100%; max-height: 100%; object-fit: contain; }
+    #container .text-content { padding: 16px; white-space: pre-wrap; word-break: break-word; overflow-y: auto; max-height: 100%; font-size: 14px; }
+    #container .html-content { width: 100%; height: 100%; border: none; }
+    #error { color: #e74c3c; padding: 16px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="container"></div>
+  <script>
+    // This page runs in a sandboxed context with no extension API access.
+    // It receives inscription content via postMessage from the parent extension page.
+    // SECURITY: No fetch, no extension APIs, no network access.
+
+    const container = document.getElementById('container');
+
+    function renderContent(data) {
+      const { contentType, content, encoding } = data;
+      container.innerHTML = '';
+
+      try {
+        const type = (contentType || '').toLowerCase();
+
+        if (type.startsWith('image/')) {
+          const img = document.createElement('img');
+          if (encoding === 'base64') {
+            img.src = 'data:' + contentType + ';base64,' + content;
+          } else {
+            img.src = 'data:' + contentType + ';base64,' + btoa(content);
+          }
+          img.alt = 'Inscription';
+          img.onerror = () => { container.innerHTML = '<div id="error">Failed to load image</div>'; };
+          container.appendChild(img);
+        } else if (type.startsWith('video/')) {
+          const video = document.createElement('video');
+          video.controls = true;
+          video.autoplay = false;
+          if (encoding === 'base64') {
+            video.src = 'data:' + contentType + ';base64,' + content;
+          } else {
+            video.src = 'data:' + contentType + ';base64,' + btoa(content);
+          }
+          container.appendChild(video);
+        } else if (type.startsWith('audio/')) {
+          const audio = document.createElement('audio');
+          audio.controls = true;
+          if (encoding === 'base64') {
+            audio.src = 'data:' + contentType + ';base64,' + content;
+          } else {
+            audio.src = 'data:' + contentType + ';base64,' + btoa(content);
+          }
+          container.appendChild(audio);
+        } else if (type === 'text/html' || type === 'image/svg+xml') {
+          // Render HTML/SVG in a further-sandboxed iframe via blob URL
+          // The blob URL inherits the sandbox CSP — no network, no scripts by default
+          const blob = new Blob([content], { type: contentType });
+          const url = URL.createObjectURL(blob);
+          const iframe = document.createElement('iframe');
+          iframe.className = 'html-content';
+          iframe.sandbox = 'allow-same-origin'; // NO allow-scripts — prevents JS execution
+          iframe.src = url;
+          iframe.onload = () => { URL.revokeObjectURL(url); };
+          container.appendChild(iframe);
+        } else if (type.startsWith('text/') || type === 'application/json') {
+          const div = document.createElement('div');
+          div.className = 'text-content';
+          div.textContent = content; // textContent prevents HTML injection
+          container.appendChild(div);
+        } else {
+          container.innerHTML = '<div id="error">Unsupported content type: ' +
+            (contentType || 'unknown').replace(/</g, '&lt;') + '</div>';
+        }
+      } catch (e) {
+        container.innerHTML = '<div id="error">Render error: ' +
+          String(e && e.message || e).replace(/</g, '&lt;') + '</div>';
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      // Only accept messages with the expected shape
+      if (event.data && event.data.type === 'RENDER_INSCRIPTION') {
+        renderContent(event.data);
+      }
+    });
+
+    // Signal parent that sandbox is ready
+    window.parent.postMessage({ type: 'SANDBOX_READY' }, '*');
+  </script>
+</body>
+</html>

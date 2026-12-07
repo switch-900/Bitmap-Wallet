@@ -1,14 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import '../utils/ecc'; // shared ECC init
 import { storage } from '../utils/storage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
 import { buildAssetSendPsbt, enrichInputsForSigning, detectInputTypeFromScript, deriveTaprootKeypairFromSeed, signMatchingInputs, pushPsbt, validateAssetsForSend } from '../utils/psbt';
-import { fetchRecommendedFeesByNetwork } from '../utils/api';
-import { actionRequires2FA, isAssetVaulted, verifyPasscode } from '../utils/vault';
-import { psbtRequires2FA } from '../utils/vault2fa';
-
-bitcoin.initEccLib(ecc as any);
+import { fetchRecommendedFeesByNetwork, getTxExplorerUrl } from '../utils/api';
+import { type WalletState, signPsbtHd } from '../wallet';
 
 type Utxo = { txid: string; vout: number; value: number };
 
@@ -36,6 +33,7 @@ export default function SendAssetModal({
   accountIndex,
   initialSelectedOutpoints = [],
   initialSelectedAssets = [],
+  walletState,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -45,6 +43,7 @@ export default function SendAssetModal({
   accountIndex: number;
   initialSelectedOutpoints?: string[];
   initialSelectedAssets?: InitialSelectedAsset[];
+  walletState?: WalletState | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,9 +53,6 @@ export default function SendAssetModal({
   const [globalDest, setGlobalDest] = useState<string>('');
   const [feerate, setFeerate] = useState<number>(4);
   const [perAssetMode, setPerAssetMode] = useState<boolean>(false);
-  const [passcode, setPasscodeInput] = useState<string>('');
-  const [authNeeded, setAuthNeeded] = useState<boolean>(false);
-  const [authForKeys, setAuthForKeys] = useState<string[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -219,7 +215,11 @@ export default function SendAssetModal({
   }, [isOpen, initialSelectedOutpoints, initialSelectedAssets, changeAddress, netName]);
 
   const anySelected = useMemo(() => assets.some(a => a.selected), [assets]);
-  const mempoolLink = useMemo(() => successTxId ? (netName === 'testnet' ? `https://mempool.space/testnet/tx/${successTxId}` : `https://mempool.space/tx/${successTxId}`) : '', [successTxId, netName]);
+  const [mempoolLink, setMempoolLink] = useState('');
+  useEffect(() => {
+    if (!successTxId) { setMempoolLink(''); return; }
+    getTxExplorerUrl(successTxId, netName).then(setMempoolLink);
+  }, [successTxId, netName]);
   const truncateMid = (s?: string, n: number = 6) => {
     if (!s) return '';
     if (s.length <= n * 2) return s;
@@ -262,50 +262,29 @@ export default function SendAssetModal({
       const { valid, errors } = validateAssetsForSend(assetsToSend as any);
       if (!valid) throw new Error(errors.join('\n'));
 
-      // Initial vault check: selected asset outpoints
-      const selectedOutpoints = chosen.map(a => a.key || `${a.txid}:${a.vout}`);
-      if (await actionRequires2FA(selectedOutpoints)) {
-        setAuthForKeys(selectedOutpoints);
-        setAuthNeeded(true);
-        setBusy(false);
-        return; // wait for user to submit passcode
-      }
-
-      const psbt = await buildAssetSendPsbt(changeAddress, assetsToSend as any, feerate, netName);
+      const psbt = await buildAssetSendPsbt(changeAddress, assetsToSend as any, feerate, netName, walletState);
       await enrichInputsForSigning(psbt, netName);
-      // Strong vault check: all PSBT inputs (fees may draw from other UTXOs)
-      try {
-        const { required, outpoints } = await psbtRequires2FA(psbt);
-        if (required) {
-          setAuthForKeys(outpoints);
-          setAuthNeeded(true);
-          setBusy(false);
-          return;
-        }
-      } catch {}
       const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
       if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
 
       const seed = passphrase
         ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
         : await mnemonicToSeed(mnemonic);
-      const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
-      const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
-      const xOnly = node.publicKey.slice(1, 33);
-      const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
-      const expectedScript = expectedP2TR.output;
-      // Final defense-in-depth vault check before signing
-      try {
-        const { required, outpoints } = await psbtRequires2FA(psbt);
-        if (required) {
-          setAuthForKeys(outpoints);
-          setAuthNeeded(true);
-          setBusy(false);
-          return; // require passcode again if state changed mid-flight
-        }
-      } catch {}
-      const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
-      if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
+
+      // HD multi-address signing when walletState is available
+      if (walletState && Object.keys(walletState.addresses).length > 1) {
+        const result = await signPsbtHd(psbt, seed, walletState, netName);
+        const unsigned = result.total - result.signed;
+        if (unsigned > 0) throw new Error(`Failed to sign ${unsigned} of ${result.total} inputs`);
+      } else {
+        const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
+        const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
+        const xOnly = node.publicKey.slice(1, 33);
+        const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
+        const expectedScript = expectedP2TR.output;
+        const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
+        if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
+      }
 
       const { txid } = await pushPsbt(psbt, true);
       try {
@@ -339,111 +318,7 @@ export default function SendAssetModal({
     }
   }
 
-  async function confirmAuthAndSend() {
-    setBusy(true); setError(null);
-    try {
-      if (!passcode) throw new Error('Enter passcode');
-      const ok = await verifyPasscode(passcode);
-      if (!ok) throw new Error('Invalid passcode');
-      setAuthNeeded(false);
-      // Re-run the send flow after auth passes
-      // Build the same selection
-      const chosen = assets.filter(a => a.selected);
-      const assetsToSend = chosen.map(a => ({
-        txid: a.txid,
-        vout: a.vout,
-        value: a.value,
-        assetType: 'inscription' as const,
-        assetId: a.assetId || `${a.txid}:${a.vout}`,
-        destination: (perAssetMode ? (a.to || '') : globalDest).trim(),
-      }));
-      const psbt = await buildAssetSendPsbt(changeAddress, assetsToSend as any, feerate, netName);
-      await enrichInputsForSigning(psbt, netName);
-      const types = ((psbt as any).data?.inputs || []).map((i: any) => detectInputTypeFromScript(i?.witnessUtxo?.script)).filter(Boolean);
-      if (types.some((t: string) => t !== 'p2tr')) throw new Error('Unsupported input type: only Taproot key-path inputs are supported');
-      const seed = passphrase
-        ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
-        : await mnemonicToSeed(mnemonic);
-      const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, netName);
-      const networkObj = netName === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin;
-      const xOnly = node.publicKey.slice(1, 33);
-      const expectedP2TR = bitcoin.payments.p2tr({ internalPubkey: xOnly, network: networkObj });
-      const expectedScript = expectedP2TR.output;
-      // Final defense-in-depth vault check before signing (auth path)
-      try {
-        const { required, outpoints } = await psbtRequires2FA(psbt);
-        if (required) {
-          // If still requires 2FA, ensure user stays in auth flow
-          setAuthForKeys(outpoints);
-          setAuthNeeded(true);
-          setBusy(false);
-          return;
-        }
-      } catch {}
-      const { signed, total } = signMatchingInputs(psbt, node, expectedScript);
-      if (signed !== total) throw new Error(`Failed to sign all inputs (${signed}/${total})`);
-      const { txid } = await pushPsbt(psbt, true);
-      try {
-        const { saveOutpointToDb } = await import('../utils/assetDb');
-        const { resolveOutpointInscriptionIds } = await import('../utils/inscriptions');
-        // Reconstruct the same assetsToSend used for the PSBT
-        const chosen = assets.filter(a => a.selected);
-        const assetsToSend = chosen.map(a => ({
-          txid: a.txid,
-          vout: a.vout,
-          value: a.value,
-          assetType: 'inscription' as const,
-          assetId: a.assetId || `${a.txid}:${a.vout}`,
-          destination: (perAssetMode ? (a.to || '') : globalDest).trim(),
-        }));
-        for (let i = 0; i < assetsToSend.length; i++) {
-          const a = assetsToSend[i];
-          const newOutpoint = `${txid}:${i}`;
-          const inscriptionIds: string[] = [];
-          if (a.assetId && typeof a.assetId === 'string') inscriptionIds.push(a.assetId);
-          try {
-            if (inscriptionIds.length === 0) {
-              const ids = await resolveOutpointInscriptionIds(a.txid, a.vout);
-              if (Array.isArray(ids) && ids.length) inscriptionIds.push(...ids);
-            }
-          } catch {}
-          await saveOutpointToDb({ outpoint: newOutpoint, txid, vout: i, inscriptionIds, updatedAt: Date.now() });
-          try { const flag = (localStorage.getItem('dev.logs') || '').toLowerCase(); if (flag === '1' || flag === 'true' || flag === 'yes') console.log('[SendAssetModal] Saved predicted outpoint', { outpoint: newOutpoint, inscriptionIds }); } catch {}
-        }
-      } catch {}
-      setSuccessTxId(txid);
-      setTimeout(() => onClose(), 5000);
-    } catch (e: any) {
-      setError(e?.message || 'Auth failed');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-
   if (!isOpen) return null;
-  // Inline components to render vaulted status and provide an explicit Add/Remove to Vault button
-  function VaultStatus({ assetKey }: { assetKey: string }) {
-    const [vaulted, setVaulted] = React.useState<boolean | null>(null);
-    React.useEffect(() => {
-      let alive = true;
-      import('../utils/vault').then(async m => {
-        const v = await m.isAssetVaulted(assetKey);
-        if (alive) setVaulted(v);
-      }).catch(() => setVaulted(null));
-      return () => { alive = false; };
-    }, [assetKey]);
-    return (
-      <span className={`vault-badge ${vaulted ? 'vaulted' : 'unvaulted'}`} title={vaulted ? 'Vaulted (requires 2-step if enabled)' : 'Not vaulted'}>
-        {vaulted && (
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden>
-            <path d="M12 1a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5zm-3 8V6a3 3 0 1 1 6 0v3H9z"/>
-          </svg>
-        )}
-        {vaulted ? 'Vaulted' : 'Unvaulted'}
-      </span>
-    );
-  }
 
   // Intentionally no inline add/remove controls here to avoid UX confusion.
   return (
@@ -456,7 +331,7 @@ export default function SendAssetModal({
         <div className="modal-body">
           {successTxId ? (
             <div>
-              <h3 style={{ color: '#4ade80', marginTop: 0 }}>✓ Broadcast success</h3>
+              <h3 style={{ color: '#4ade80', marginTop: 0 }}>Broadcast success</h3>
               <div className="kv">
                 <div>TxID:</div>
                 <code className="mono" style={{ overflowWrap: 'anywhere' }}>{successTxId}</code>
@@ -506,8 +381,6 @@ export default function SendAssetModal({
                           </label>
                           <div className="row" style={{ gap: 6, alignItems: 'center' }}>
                             <span className="badge" title="Postage value">{a.value} sats</span>
-                            {/* Vault status only (manage vaulting from Asset Viewer or Vault tab). Always check by outpoint key. */}
-                            <VaultStatus assetKey={a.key} />
                           </div>
                         </div>
                         {perAssetMode && a.selected && (
@@ -536,21 +409,11 @@ export default function SendAssetModal({
                   </div>
                 </div>
 
-                {authNeeded && (
-                  <div className="col" style={{ gap: 6, marginTop: 8 }}>
-                    <div className="subtitle">Vault Passcode Required</div>
-                    <input type="password" placeholder="Enter passcode" value={passcode} onChange={(e) => setPasscodeInput(e.target.value)} />
-                    <div className="row" style={{ gap: 8 }}>
-                      <button type="button" className="btn-secondary" onClick={() => { setAuthNeeded(false); setPasscodeInput(''); }}>Cancel</button>
-                      <button type="button" className="badge-btn" onClick={confirmAuthAndSend} disabled={!passcode || busy}>Verify & Continue</button>
-                    </div>
-                  </div>
-                )}
                 {error && <div style={{ color: '#e74c3c' }}>{error}</div>}
               </div>
 
               <div className="modal-actions">
-                <button type="submit" disabled={busy || authNeeded || !anySelected || (!perAssetMode ? !globalDest : assets.filter(a => a.selected).some(a => !a.to))}>
+                <button type="submit" disabled={busy || !anySelected || (!perAssetMode ? !globalDest : assets.filter(a => a.selected).some(a => !a.to))}>
                   {busy ? 'Sending…' : 'Build, Sign & Send'}
                 </button>
               </div>

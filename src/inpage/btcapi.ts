@@ -6,7 +6,7 @@
 (function() {
   'use strict';
   
-  const DEBUG = true;
+  const DEBUG = false; // Set to true only for local development
   
   function log(...args: any[]) {
     if (DEBUG) console.log('[btcapi]', ...args);
@@ -75,6 +75,14 @@
    */
   const btcapi = {
     /**
+     * Nexus-style health check
+     */
+    async health(): Promise<any> {
+      log('health');
+      return await sendToExtension('health', {});
+    },
+
+    /**
      * Get extension version
      */
     async getVersion(): Promise<string> {
@@ -94,6 +102,23 @@
       log('getAddressUtxos:', address);
       return await sendToExtension('getAddressUtxos', { address, network });
     },
+
+    /**
+     * Nexus-style: utxo (includes address field in results)
+     */
+    async utxo(address: string, network = 'mainnet'): Promise<any> {
+      log('utxo:', address);
+      return await sendToExtension('utxo', { address, network });
+    },
+
+    /**
+     * Nexus-style: complete (multi-address UTXOs + fee estimates)
+     * addressParam can be a single address or comma-separated list.
+     */
+    async complete(addressParam: string, network = 'mainnet'): Promise<any> {
+      log('complete');
+      return await sendToExtension('complete', { addressParam, network });
+    },
     
     /**
      * Get transaction details
@@ -101,6 +126,14 @@
     async getTransaction(txid: string, network = 'mainnet'): Promise<any> {
       log('getTransaction:', txid);
       return await sendToExtension('getTransaction', { txid, network });
+    },
+
+    /**
+     * Nexus-style: tx
+     */
+    async tx(txid: string, network = 'mainnet'): Promise<any> {
+      log('tx:', txid);
+      return await sendToExtension('tx', { txid, network });
     },
     
     /**
@@ -110,6 +143,22 @@
       log('getTransactionHex:', txid);
       return await sendToExtension('getTransactionHex', { txid, network });
     },
+
+    /**
+     * Nexus-style: tx-hex
+     */
+    async txHex(txid: string, network = 'mainnet'): Promise<any> {
+      log('txHex:', txid);
+      return await sendToExtension('tx-hex', { txid, network });
+    },
+
+    /**
+     * Nexus-style: tx-status
+     */
+    async txStatus(txid: string, network = 'mainnet'): Promise<any> {
+      log('txStatus:', txid);
+      return await sendToExtension('tx-status', { txid, network });
+    },
     
     /**
      * Get block by hash
@@ -117,6 +166,30 @@
     async getBlock(hash: string, network = 'mainnet'): Promise<any> {
       log('getBlock:', hash);
       return await sendToExtension('getBlock', { hash, network });
+    },
+
+    /**
+     * Nexus-style: block by hash or height
+     */
+    async block(hashOrHeight: string, network = 'mainnet'): Promise<any> {
+      log('block:', hashOrHeight);
+      return await sendToExtension('block', { hash: hashOrHeight, network });
+    },
+
+    /**
+     * Nexus-style: block txs (prefers Blockstream all-at-once)
+     */
+    async blockTxs(blockHash: string, network = 'mainnet'): Promise<any> {
+      log('blockTxs:', blockHash);
+      return await sendToExtension('block-txs', { blockHash, network });
+    },
+
+    /**
+     * Nexus-style: current block height
+     */
+    async blockHeight(network = 'mainnet'): Promise<any> {
+      log('blockHeight');
+      return await sendToExtension('block-height', { network });
     },
     
     /**
@@ -143,6 +216,22 @@
       log('getFeeRates');
       return await sendToExtension('getFeeRates', { network });
     },
+
+    /**
+     * Nexus-style: fee-estimates (fast/medium/slow)
+     */
+    async feeEstimates(network = 'mainnet'): Promise<any> {
+      log('feeEstimates');
+      return await sendToExtension('fee-estimates', { network });
+    },
+
+    /**
+     * Nexus-style: mempool-info
+     */
+    async mempoolInfo(network = 'mainnet'): Promise<any> {
+      log('mempoolInfo');
+      return await sendToExtension('mempool-info', { network });
+    },
     
     /**
      * Broadcast transaction
@@ -150,6 +239,38 @@
     async broadcastTransaction(txHex: string, network = 'mainnet'): Promise<string> {
       log('broadcastTransaction');
       return await sendToExtension('broadcastTransaction', { txHex, network });
+    },
+
+    /**
+     * Nexus-style: push (returns {txid, provider, network})
+     */
+    async push(txHex: string, network = 'mainnet'): Promise<any> {
+      log('push');
+      return await sendToExtension('push', { txHex, network });
+    },
+
+    /**
+     * Nexus-style: push-package (sequential broadcast)
+     */
+    async pushPackage(transactions: string[], waitMs = 3000, network = 'mainnet'): Promise<any> {
+      log('pushPackage');
+      return await sendToExtension('push-package', { transactions, waitMs, network });
+    },
+
+    /**
+     * Nexus-style: address-txs (confirmed)
+     */
+    async addressTxs(address: string, network = 'mainnet'): Promise<any> {
+      log('addressTxs:', address);
+      return await sendToExtension('address-txs', { address, network });
+    },
+
+    /**
+     * Nexus-style: address-txs-mempool
+     */
+    async addressTxsMempool(address: string, network = 'mainnet'): Promise<any> {
+      log('addressTxsMempool:', address);
+      return await sendToExtension('address-txs-mempool', { address, network });
     },
     
     /**
@@ -182,6 +303,30 @@
     async fetch(url: string, options: any = {}): Promise<any> {
       log('fetch:', url);
       return await sendToExtension('fetch', { url, options });
+    },
+
+    /**
+     * Nexus-style: inscribe estimate (rough, dependency-free)
+     */
+    async inscribeEstimate(payload: any): Promise<any> {
+      log('inscribeEstimate');
+      return await sendToExtension('inscribe/estimate', { payload });
+    },
+
+    /**
+     * Nexus-style: inscribe build (acknowledge/validate)
+     */
+    async inscribeBuild(payload: any): Promise<any> {
+      log('inscribeBuild');
+      return await sendToExtension('inscribe/build', { payload });
+    },
+
+    /**
+     * Nexus-style: inscribed/{id}.js equivalent
+     */
+    async inscribedJs(inscriptionId: string): Promise<any> {
+      log('inscribedJs:', inscriptionId);
+      return await sendToExtension('inscribed', { inscriptionId });
     },
     
     /**
@@ -224,13 +369,30 @@
   
   // Also expose global convenience functions
   (window as any).getAddressUtxos = btcapi.getAddressUtxos.bind(btcapi);
+  (window as any).utxo = btcapi.utxo.bind(btcapi);
+  (window as any).complete = btcapi.complete.bind(btcapi);
   (window as any).getTransaction = btcapi.getTransaction.bind(btcapi);
+  (window as any).tx = btcapi.tx.bind(btcapi);
   (window as any).getTransactionHex = btcapi.getTransactionHex.bind(btcapi);
+  (window as any).txHex = btcapi.txHex.bind(btcapi);
+  (window as any).txStatus = btcapi.txStatus.bind(btcapi);
   (window as any).getBlock = btcapi.getBlock.bind(btcapi);
+  (window as any).block = btcapi.block.bind(btcapi);
+  (window as any).blockTxs = btcapi.blockTxs.bind(btcapi);
+  (window as any).blockHeight = btcapi.blockHeight.bind(btcapi);
   (window as any).getBlockWithTxs = btcapi.getBlockWithTxs.bind(btcapi);
   (window as any).getBlockAtHeight = btcapi.getBlockAtHeight.bind(btcapi);
   (window as any).getFeeRates = btcapi.getFeeRates.bind(btcapi);
+  (window as any).feeEstimates = btcapi.feeEstimates.bind(btcapi);
+  (window as any).mempoolInfo = btcapi.mempoolInfo.bind(btcapi);
   (window as any).broadcastTransaction = btcapi.broadcastTransaction.bind(btcapi);
+  (window as any).push = btcapi.push.bind(btcapi);
+  (window as any).pushPackage = btcapi.pushPackage.bind(btcapi);
+  (window as any).addressTxs = btcapi.addressTxs.bind(btcapi);
+  (window as any).addressTxsMempool = btcapi.addressTxsMempool.bind(btcapi);
+  (window as any).inscribeEstimate = btcapi.inscribeEstimate.bind(btcapi);
+  (window as any).inscribeBuild = btcapi.inscribeBuild.bind(btcapi);
+  (window as any).inscribedJs = btcapi.inscribedJs.bind(btcapi);
   (window as any).getOrdinals = btcapi.getOrdinals.bind(btcapi);
   (window as any).getInscription = btcapi.getInscription.bind(btcapi);
   (window as any).getSat = btcapi.getSat.bind(btcapi);

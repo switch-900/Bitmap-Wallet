@@ -20,7 +20,6 @@ declare global {
     switchAccount(sel: { profileId?: string; accountIndex?: number } | string | number): Promise<boolean>;
     getUtxos(): Promise<Array<{ txid: string; vout: number; value: number }>>;
     getInscriptions(): Promise<Array<{ txid: string; vout: number; inscriptions: any[] }>>;
-    getRareSats(): Promise<Array<{ txid: string; vout: number; hasRareSats: boolean }>>;
     on(event: 'accountsChanged' | 'networkChanged', listener: (...args: any[]) => void): void;
     removeListener(event: string, listener: (...args: any[]) => void): void;
   }

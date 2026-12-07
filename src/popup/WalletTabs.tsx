@@ -1,20 +1,15 @@
 import React, { useState } from 'react';
 import OrdinalsTab from './OrdinalsTab';
 import RunesTab from './RunesTab';
-import RareSatsTab from './RareSats/RareSatsTab';
-import AlkanesTab from './AlkanesTab';
 import OtherOpsTab from './OtherOpsTab';
 import SpendableTab from './SpendableTab';
-import VaultTab from './VaultTab';
+import LoadingSkeleton from './components/LoadingSkeleton';
 
 const TABS = [
   { label: 'Ordinals', component: OrdinalsTab },
   { label: 'Runes', component: RunesTab },
-  { label: 'Rare Sats', component: RareSatsTab },
-  { label: 'Alkanes', component: AlkanesTab },
-  { label: 'Other Ops', component: OtherOpsTab },
-  { label: 'Spendable UTXOs', component: SpendableTab },
-  { label: 'Vault', component: VaultTab },
+  { label: 'Other', component: OtherOpsTab },
+  { label: 'Spendable', component: SpendableTab },
 ];
 
 export default function WalletTabs({
@@ -47,21 +42,17 @@ export default function WalletTabs({
         ))}
       </div>
       <div className="tab-panel">
+        {/* Show loading skeleton when data hasn't loaded yet */}
+        {(!utxoData || utxoData.length === 0) && ActiveComponent !== OtherOpsTab ? (
+          <LoadingSkeleton cards={3} />
+        ) : (
+          <>
         {ActiveComponent === OrdinalsTab && (
           <OrdinalsTab
             utxoData={utxoData}
             selectionMode={assetSelectionMode}
             selectedKeys={selectedAssetKeys}
             onToggleSelect={(op: string) => onToggleAssetSelect && onToggleAssetSelect(op, 'inscription')}
-            onSetDestination={onSetAssetDestination}
-          />
-        )}
-        {ActiveComponent === RareSatsTab && (
-          <RareSatsTab
-            utxoData={utxoData}
-            selectionMode={assetSelectionMode}
-            selectedKeys={selectedAssetKeys}
-            onToggleSelect={(op: string) => onToggleAssetSelect && onToggleAssetSelect(op, 'rare-sat')}
             onSetDestination={onSetAssetDestination}
           />
         )}
@@ -74,18 +65,10 @@ export default function WalletTabs({
             onSetDestination={onSetAssetDestination}
           />
         )}
-        {ActiveComponent === AlkanesTab && (
-          <AlkanesTab
-            utxoData={utxoData}
-            selectionMode={assetSelectionMode}
-            selectedKeys={selectedAssetKeys}
-            onToggleSelect={(op: string) => onToggleAssetSelect && onToggleAssetSelect(op, 'alkane')}
-            onSetDestination={onSetAssetDestination}
-          />
-        )}
         {ActiveComponent === OtherOpsTab && <OtherOpsTab utxoData={utxoData} />}
         {ActiveComponent === SpendableTab && <SpendableTab utxoData={utxoData} />}
-        {ActiveComponent === VaultTab && <VaultTab utxoData={utxoData} />}
+          </>
+        )}
       </div>
     </div>
   );

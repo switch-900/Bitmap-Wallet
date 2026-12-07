@@ -64,7 +64,7 @@ export type OutpointRecord = {
 };
 
 export async function getInscriptionFromDb(inscriptionId: string): Promise<InscriptionRecord | undefined> {
-  const { t, s, db } = await tx('inscriptions', 'readonly');
+  const { s, db } = await tx('inscriptions', 'readonly');
   return new Promise((resolve, reject) => {
     const req = s.get(inscriptionId);
     req.onsuccess = () => { resolve(req.result as any); db.close(); };
@@ -73,7 +73,7 @@ export async function getInscriptionFromDb(inscriptionId: string): Promise<Inscr
 }
 
 export async function saveInscriptionToDb(rec: InscriptionRecord): Promise<void> {
-  const { t, s, db } = await tx('inscriptions', 'readwrite');
+  const { s, db } = await tx('inscriptions', 'readwrite');
   await new Promise<void>((resolve, reject) => {
     const req = s.put(rec);
     req.onsuccess = () => resolve();

@@ -39,7 +39,7 @@ const DIFFCHANGE_INTERVAL = 2016;
 // ------------------------------
 // Config toggles
 // ------------------------------
-let DEBUG = true; // 🔧 Set to false in production
+let DEBUG = false; // 🔧 Set to true for development only
 const CONCURRENCY = 20; // 🚀 Increased from 8 for faster filtering (more parallel ordinals.com checks)
 const FETCH_TIMEOUT_MS = 5000;
 const MAX_RETRIES = 2; // total attempts = 1 + MAX_RETRIES
@@ -84,12 +84,6 @@ function setCache(key, val) {
   if (ss) {
     try { ss.setItem(k, JSON.stringify(val)); } catch {}
   }
-}
-
-function delCache(key) {
-  const k = nsKey(key);
-  memCache.delete(k);
-  if (ss) try { ss.removeItem(k); } catch {}
 }
 
 function computeInitialCacheNamespace() {
@@ -268,7 +262,7 @@ export function calculateSatRarity(satNumber) {
   for (let epoch = 0; epoch < 32; epoch++) {
     const epochStartHeight = epoch * SUBSIDY_HALVING_INTERVAL;
     const subsidy = (50 * 100000000) / Math.pow(2, epoch);
-    const epochEndHeight = (epoch + 1) * SUBSIDY_HALVING_INTERVAL;
+    const _epochEndHeight = (epoch + 1) * SUBSIDY_HALVING_INTERVAL;
     const epochBlocks = SUBSIDY_HALVING_INTERVAL;
     const epochSats = epochBlocks * subsidy;
 

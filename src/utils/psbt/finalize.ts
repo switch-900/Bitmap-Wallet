@@ -1,11 +1,9 @@
 import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import { ecc } from '../ecc'; // shared ECC init
 import { broadcastTx } from '../api';
 import { detectInputTypeFromScript } from './types';
 import { tweakSigner } from './keys';
 import * as bip32 from 'bip32';
-
-bitcoin.initEccLib(ecc as any);
 
 export function finalizePsbt(psbt: bitcoin.Psbt) {
   // Validate Taproot inputs we signed; skip others (we don't sign non-P2TR here)

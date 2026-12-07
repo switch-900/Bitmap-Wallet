@@ -316,26 +316,7 @@ export default function InscriptionModal({ id, data, rareSats, outpoint, vout, o
   );
 }
 
-function pickRareIcon(cat: string): string {
-  if (/Mythic/i.test(cat)) return '🔮';
-  if (/Legendary/i.test(cat)) return '👑';
-  if (/Epic/i.test(cat)) return '💎';
-  if (/Rare$/.test(cat)) return '💠';
-  if (/Uncommon/.test(cat)) return '⚪';
-  if (/Nakamoto/i.test(cat)) return '👤';
-  if (/Pizza/i.test(cat)) return '🍕';
-  if (/Silk Road/i.test(cat)) return '🌐';
-  if (/JPEG/i.test(cat)) return '📸';
-  if (/Hitman/i.test(cat)) return '🎯';
-  if (/Vintage/i.test(cat)) return '🏺';
-  if (/Jan 2009/i.test(cat)) return '📅';
-  if (/2009/.test(cat)) return '📆';
-  if (/Omega/i.test(cat)) return 'Ω';
-  if (/Alpha/i.test(cat)) return '🅰️';
-  if (/Palindromes.*Perfect/i.test(cat)) return '✨';
-  if (/Palindromes.*Uniform/i.test(cat)) return '🎭';
-  if (/Palindromes 2 Digit/i.test(cat)) return '🔢';
-  if (/Palindromes 3 Digit/i.test(cat)) return '🔢🔢';
-  if (/Rodarmor Names/i.test(cat)) return '🏷️';
-  return '💎';
+function pickRareIcon(_cat: string): string {
+  // Icons removed for clean UI — category name is shown instead
+  return '';
 }

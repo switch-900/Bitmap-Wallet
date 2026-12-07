@@ -1,13 +1,13 @@
 import * as bitcoin from 'bitcoinjs-lib';
-import * as ecc from '@bitcoinerlab/secp256k1';
+import '../ecc'; // shared ECC init
 import { detectInputTypeFromScript } from './types';
 import { tweakSigner } from './keys';
 
-bitcoin.initEccLib(ecc as any);
-
-export function signAllInputs(psbt: bitcoin.Psbt, signerNode: any) {
+export function signAllInputs(psbt: bitcoin.Psbt, signerNode: any): { psbt: bitcoin.Psbt; signed: number; errors: Array<{ index: number; message: string }> } {
   // Simple UniSat-style signing: just set tapInternalKey and use signTaprootInput
   const xOnly = Buffer.from(signerNode.publicKey.slice(1, 33));
+  const errors: Array<{ index: number; message: string }> = [];
+  let signed = 0;
   
   // Set tapInternalKey for all P2TR inputs (only if missing)
   for (let i = 0; i < psbt.inputCount; i++) {
@@ -29,9 +29,12 @@ export function signAllInputs(psbt: bitcoin.Psbt, signerNode: any) {
       const signer = tweakSigner(signerNode, tweak);
       const sighashTypes: number[] | undefined = typeof inp?.sighashType === 'number' ? [inp.sighashType] : undefined;
       psbt.signTaprootInput(i, signer as any, undefined, sighashTypes);
-    } catch {}
+      signed++;
+    } catch (e: any) {
+      errors.push({ index: i, message: e?.message || 'Unknown signing error' });
+    }
   }
-  return psbt;
+  return { psbt, signed, errors };
 }
 
 // Sign only inputs whose witnessUtxo.script matches expectedScript (Taproot P2TR output script).

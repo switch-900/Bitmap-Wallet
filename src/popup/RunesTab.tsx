@@ -1,5 +1,4 @@
 import React from 'react';
-import VaultPadlock from './components/VaultPadlock';
 
 type Props = {
   utxoData: any[];
@@ -42,7 +41,6 @@ export default function RunesTab({ utxoData, selectionMode = false, selectedKeys
                   transition: 'all 0.15s ease'
                 }}
               >
-                <VaultPadlock outpoint={op} />
                 <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
                   <div style={{ minWidth: 0 }}>
                     <div className="mono" title={op} style={{ fontSize: 12, overflowWrap: 'anywhere' }}>
@@ -50,7 +48,7 @@ export default function RunesTab({ utxoData, selectionMode = false, selectedKeys
                     </div>
                     <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <span className="badge badge-rune" style={{ fontSize: 11 }}>
-                        ᚱ {runeCount} Rune{runeCount === 1 ? '' : 's'}
+                        {runeCount} Rune{runeCount === 1 ? '' : 's'}
                       </span>
                       {typeof u.value === 'number' && (
                         <span className="mono" style={{ fontSize: 12, opacity: 0.8 }}>{u.value.toLocaleString()} sats</span>
@@ -94,14 +92,9 @@ export default function RunesTab({ utxoData, selectionMode = false, selectedKeys
           })}
         </div>
       ) : (
-        <div className="card" style={{ padding: 12 }}>
-          <div className="row" style={{ alignItems: 'center', gap: 8 }}>
-            <div style={{ fontSize: 18 }}>ᚱ</div>
-            <div style={{ fontWeight: 600 }}>No runes found</div>
-          </div>
-          <div style={{ marginTop: 6, fontSize: 13, opacity: 0.8 }}>
-            Runes will appear here when you receive them in your wallet.
-          </div>
+        <div className="card empty-state">
+          <div className="empty-title">No runes found</div>
+          <div className="empty-desc">Runes will appear here when you receive them in your wallet.</div>
         </div>
       )}
     </div>

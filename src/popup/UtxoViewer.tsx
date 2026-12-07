@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import VaultPadlock from './components/VaultPadlock';
 
 type Props = {
   utxoData: any[];
@@ -56,7 +55,6 @@ export default function UtxoViewer({ utxoData, selectionMode = false, selectedKe
               gap: 8,
             }}
           >
-            <VaultPadlock outpoint={op} />
             <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <div className="mono" title={op} style={{ overflowWrap: 'anywhere', fontSize: 12 }}>
@@ -65,7 +63,7 @@ export default function UtxoViewer({ utxoData, selectionMode = false, selectedKe
                 <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   {hasRare && (
                     <span className="badge badge-rare" style={{ fontSize: 11, fontWeight: 600 }}>
-                      💎 Rare Sats
+                      Rare Sats
                     </span>
                   )}
                   {typeof u.value === 'number' && (
@@ -77,15 +75,7 @@ export default function UtxoViewer({ utxoData, selectionMode = false, selectedKe
                     {rare.categories.map((c: string) => (
                       <span
                         key={c}
-                        style={{
-                          background: '#1e3a8a',
-                          color: 'white',
-                          padding: '2px 6px',
-                          borderRadius: 4,
-                          fontSize: 11,
-                          lineHeight: 1.2,
-                          letterSpacing: '.3px'
-                        }}
+                        className="badge-rare-category"
                         title={c}
                       >{c}</span>
                     ))}
