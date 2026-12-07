@@ -111,6 +111,7 @@ export type { CoinSelectionOptions, SpendSafety, SpendValidation } from './coinC
 
 // Signing
 export { signPsbtHd, previewSigning } from './hdSigner';
+export { signBip322Simple, verifyBip322Simple } from './bip322';
 export type { HdSigningResult, SigningPreview } from './hdSigner';
 
 // Asset Inspector
