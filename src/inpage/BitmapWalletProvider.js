@@ -113,7 +113,7 @@ export class BitmapWalletProvider extends BaseWalletProvider {
       case 'getInscriptions':
         return await this.getInscriptions(params || {});
       case 'signMessage':
-        return await this.signMessage(params);
+        return await this.signMessage(params, params?.options);
       case 'signPsbt':
         return await this.signPsbt(params?.psbt || params);
       case 'signPsbts':
@@ -272,10 +272,11 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     return [];
   }
 
-  async signMessage(msgOrOpts) {
-    // Normalize: accept both signMessage("string") and signMessage({ message, address, protocol })
-    const message = typeof msgOrOpts === 'string' ? msgOrOpts : (msgOrOpts?.message ?? msgOrOpts?.msg ?? '');
-    if (this.walletInstance?.signMessage) return await this.walletInstance.signMessage(message);
+  async signMessage(msgOrOpts, options) {
+    // Accepts signMessage("string"), signMessage("string", { address, type }),
+    // signMessage("string", "bip322-simple") and signMessage({ message, address, type }).
+    // The result is always a BIP-322 simple signature (base64).
+    if (this.walletInstance?.signMessage) return await this.walletInstance.signMessage(msgOrOpts, options);
     throw new Error('signMessage not available');
   }
 

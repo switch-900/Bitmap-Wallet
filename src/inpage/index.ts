@@ -204,10 +204,27 @@ class BitmapWalletProvider {
   getAccounts(): Promise<string[]> { return this.request({ method: 'getAccounts' }); }
   getBalance(): Promise<number> { return this.request({ method: 'getBalance' }); }
   getNetwork(): Promise<{ chain: string; network: string }> { return this.request({ method: 'getNetwork' }); }
-  signMessage(msgOrOpts: string | { message?: string; msg?: string; address?: string; protocol?: string }): Promise<string> {
-    // Normalize: accept both signMessage("string") and signMessage({ message, address, protocol })
-    const message = typeof msgOrOpts === 'string' ? msgOrOpts : (msgOrOpts?.message ?? msgOrOpts?.msg ?? '');
-    return this.request({ method: 'signMessage', params: { message } });
+  /**
+   * Sign a message. Returns a BIP-322 "simple" signature (base64).
+   * - signMessage("text")                          signs with the address getAddress() returns
+   * - signMessage("text", { address })             signs with another address of this wallet
+   * - signMessage("text", "bip322-simple")         type string, for wallet-adapter compatibility
+   * - signMessage({ message, address, type })      object form
+   * Asking for type "ecdsa" is an error: Taproot addresses require BIP-322.
+   */
+  signMessage(
+    msgOrOpts: string | { message?: string; msg?: string; address?: string; type?: string; protocol?: string },
+    options?: string | { address?: string; type?: string; protocol?: string }
+  ): Promise<string> {
+    const first = typeof msgOrOpts === 'string' ? { message: msgOrOpts } : (msgOrOpts || {});
+    const second = typeof options === 'string' ? { type: options } : (options || {});
+    const message = first.message ?? (first as any).msg ?? '';
+    const address = second.address ?? (first as any).address;
+    const type = second.type ?? second.protocol ?? (first as any).type ?? (first as any).protocol;
+    const params: { message: string; address?: string; type?: string } = { message };
+    if (address !== undefined) params.address = address;
+    if (type !== undefined) params.type = type;
+    return this.request({ method: 'signMessage', params });
   }
   // Sign a PSBT (accepts both hex and base64, returns same format as input)
   signPsbt(psbtHexOrBase64: string): Promise<string> { return this.request({ method: 'signPsbt', params: { psbt: psbtHexOrBase64 } }); }

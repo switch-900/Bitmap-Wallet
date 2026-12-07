@@ -15,6 +15,9 @@ import {
   getAllInscriptions as hdGetAllInscriptions,
   calculateBalances as hdCalculateBalances,
   selectCoins,
+  getCurrentPaymentAddress,
+  resolveSigningAddress,
+  normalizeSignatureType,
   type WalletState,
 } from './wallet';
 
@@ -48,6 +51,28 @@ async function loadHdState(): Promise<WalletState | null> {
 }
 
 /**
+ * The active account's HD state together with the address getAddress returns.
+ * signMessage and getPublicKey default to this address.
+ */
+async function getActiveAddressContext(): Promise<{
+  state: WalletState | null;
+  address: string | null;
+  accountIndex: number;
+  network: NetworkName;
+}> {
+  const { network } = await getProviderSettings();
+  const profileId = await storage.get<string>('currentProfileId');
+  const profiles: Array<{ id: string; accountIndex: number }> = (await storage.get('walletProfiles')) || [];
+  const profile = profileId ? profiles.find(p => p.id === profileId) : profiles[0];
+  const accountIndex = profile?.accountIndex ?? 0;
+  const state = await loadHdState();
+  const currentOrd = await storage.get<string>('currentOrdinalsAddress');
+  let address = state ? getCurrentPaymentAddress(state, currentOrd) : null;
+  if (!address) address = await storage.get<string>('currentAddress');
+  return { state, address: address || null, accountIndex, network };
+}
+
+/**
  * Get all fresh (unused) receive addresses from the HD state, sorted by
  * derivation index ascending. Helper used by payment + ordinals address pickers.
  */
@@ -56,27 +81,6 @@ function getUnusedReceiveAddresses(state: WalletState): Array<{ address: string;
     .filter(a => a.branch === 'receive' && !a.used)
     .sort((a, b) => a.derivation.addressIndex - b.derivation.addressIndex)
     .map(a => ({ address: a.address, index: a.derivation.addressIndex }));
-}
-
-/**
- * Get the current active payment address — the address that holds (or most recently held) funds.
- * This is the receive-branch address at `lastUsedReceiveIndex`, NOT the next unused one.
- * Apps need this to know which address to query for UTXOs and to identify inputs.
- */
-function getCurrentPaymentAddress(state: WalletState, ordinalsAddress?: string | null): string | null {
-  const lastUsedIdx = state.meta.lastUsedReceiveIndex;
-  // Find the receive address at the lastUsedReceiveIndex (the one with activity)
-  const atIndex = Object.values(state.addresses)
-    .filter(a => a.branch === 'receive' && a.derivation.addressIndex === lastUsedIdx)
-    [0];
-  if (atIndex && atIndex.address !== ordinalsAddress) return atIndex.address;
-  // If that address is the ordinals address, find the nearest used receive address
-  const usedReceive = Object.values(state.addresses)
-    .filter(a => a.branch === 'receive' && a.used && a.address !== ordinalsAddress)
-    .sort((a, b) => b.derivation.addressIndex - a.derivation.addressIndex);
-  if (usedReceive.length > 0) return usedReceive[0].address;
-  // Fallback: any receive address
-  return atIndex?.address ?? null;
 }
 
 /**
@@ -724,7 +728,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             // Normalize: accept string or { message } object
             const rawMsg = params?.message ?? params?.msg ?? params;
             const msgString = typeof rawMsg === 'string' ? rawMsg : (rawMsg?.message ?? rawMsg?.msg ?? String(rawMsg));
-            const rid = createRequest(origin, 'signMessage', { message: msgString });
+            // Output is always BIP-322 simple. Resolve the signing address before
+            // asking the user, so a bad type or a foreign address fails without a popup.
+            let signRecord;
+            try {
+              normalizeSignatureType(params?.type ?? params?.protocol);
+              const active = await getActiveAddressContext();
+              signRecord = resolveSigningAddress(active.state, {
+                requestedAddress: params?.address,
+                defaultAddress: active.address,
+                accountIndex: active.accountIndex,
+                network: active.network,
+              });
+            } catch (e: any) {
+              respond({ error: { code: e?.code ?? -32000, message: e?.message || 'signMessage failed' } });
+              break;
+            }
+            const rid = createRequest(origin, 'signMessage', {
+              message: msgString,
+              address: signRecord.address,
+              derivationPath: signRecord.derivation.path,
+              // true when the caller named the address; the popup then requires an HD state record
+              explicitAddress: !!params?.address,
+            });
             openApprovalWindow(rid);
             try {
               const sig = await awaitDecision<string>(rid);

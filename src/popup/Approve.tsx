@@ -1,17 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as bitcoin from 'bitcoinjs-lib';
-import { ecc } from '../utils/ecc'; // shared ECC init
+import '../utils/ecc'; // shared ECC init
 import { storage } from '../utils/storage';
 import { decryptMnemonic } from '../utils/secureStorage';
 import { mnemonicToSeed, mnemonicToSeedWithPassphrase } from '../utils/bitcoin';
 import { storeSessionSecrets, getSessionSecrets } from '../utils/sessionVault';
 import { wipeString } from '../utils/memoryGuard';
-import { deriveTaprootKeypairFromSeed, signMatchingInputs, pickSigningNodeForPsbt, enrichInputsForSigning, detectInputTypeFromScript, pushPsbt as pushPsbtUtil } from '../utils/psbt';
+import { signMatchingInputs, pickSigningNodeForPsbt, enrichInputsForSigning, detectInputTypeFromScript, pushPsbt as pushPsbtUtil } from '../utils/psbt';
 import { checkUtxoForAssets } from '../utils/utxoFilter';
 import PsbtSummary from './PsbtSummary';
 import PsbtFriendlyView from './PsbtFriendlyView';
 import { getTxExplorerUrl } from '../utils/api';
-import { signPsbtHd, walletStore, validateSpend, type WalletState } from '../wallet';
+import { signPsbtHd, walletStore, validateSpend, resolveSigningAddress, signMessageForRecord, type WalletState } from '../wallet';
+
+/** Account index of the active profile (same rule the background script uses). */
+async function getActiveAccountIndex(): Promise<number> {
+  const profiles: Array<{ id: string; accountIndex: number }> = (await storage.get<any>('walletProfiles')) || [];
+  const currentId = await storage.get<string>('currentProfileId');
+  const profile = currentId ? profiles.find(p => p.id === currentId) : profiles[0];
+  return profile?.accountIndex ?? 0;
+}
+
+/** Who is asking, and which address (with its derivation path) will sign. */
+function SignerDetails({ origin, address, derivationPath }: { origin: string; address?: string; derivationPath?: string }) {
+  const row: React.CSSProperties = { display: 'flex', gap: 8, fontSize: 11, marginTop: 4 };
+  const label: React.CSSProperties = { color: 'var(--muted)', minWidth: 96, flexShrink: 0 };
+  const value: React.CSSProperties = { overflowWrap: 'anywhere' };
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={row}><span style={label}>Requested by</span><code className="mono" style={value}>{origin}</code></div>
+      <div style={row}><span style={label}>Signing address</span><code className="mono" style={value}>{address || 'unknown'}</code></div>
+      <div style={row}><span style={label}>Derivation path</span><code className="mono" style={value}>{derivationPath || 'unknown'}</code></div>
+    </div>
+  );
+}
 
 function useQuery() {
   return useMemo(() => new URLSearchParams(window.location.search), []);
@@ -610,20 +632,25 @@ export default function Approve() {
           ? await mnemonicToSeedWithPassphrase(mnemonic, passphrase)
           : await mnemonicToSeed(mnemonic);
         try {
-        const accountIndex = (await storage.get<number>('accountIndex')) || 0;
-  const { node } = deriveTaprootKeypairFromSeed(seed, accountIndex, settings.network === 'testnet' ? 'testnet' : 'mainnet');
-        if (!node.privateKey) throw new Error('Missing private key');
-        // Domain-separated signing: prepend a tag to prevent signing transaction sighashes.
-        // Uses tagged hash similar to BIP-322: SHA256(SHA256("BitmapWallet/signMessage") || SHA256("BitmapWallet/signMessage") || message)
-        const tag = Buffer.from('BitmapWallet/signMessage', 'utf8');
-        const tagHash = bitcoin.crypto.sha256(tag);
-        const msgBuf = Buffer.from(message, 'utf8');
-        const msgHash = bitcoin.crypto.sha256(Buffer.concat([tagHash, tagHash, msgBuf]));
-        const sig = ecc.signSchnorr(msgHash, node.privateKey);
-        const hex = Buffer.from(sig).toString('hex');
-        chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: hex });
-        window.close();
-        return;
+          // BIP-322 simple, signed with the key of the address shown on this screen.
+          const netName = settings.network === 'testnet' ? 'testnet' : 'mainnet';
+          const accountIndex = await getActiveAccountIndex();
+          let ws: WalletState | null = null;
+          try { ws = await walletStore.load(netName, accountIndex); } catch {}
+          const address: unknown = params?.address;
+          if (typeof address !== 'string' || !address) throw new Error('Missing signing address');
+          // An address the app named must be a known HD address. The default address
+          // may predate HD sync; signMessageForRecord then re-derives it and checks.
+          const record = resolveSigningAddress(
+            ws,
+            params?.explicitAddress
+              ? { requestedAddress: address }
+              : { defaultAddress: address, accountIndex, network: netName }
+          );
+          const { signature } = signMessageForRecord(seed, record, message, netName);
+          chrome.runtime.sendMessage({ channel: 'bitmapwallet', type: 'BITMAP_WALLET_APPROVAL_RESOLVE', id: rid, approved: true, result: signature });
+          window.close();
+          return;
         } finally { seed.fill(0); }
       }
 
@@ -738,8 +765,9 @@ export default function Approve() {
             You are signing this message:
           </div>
           <pre className="mono message-sign-content">{typeof (params?.message ?? params?.msg) === 'object' ? JSON.stringify(params?.message ?? params?.msg, null, 2) : String(params?.message ?? params?.msg ?? '')}</pre>
+          <SignerDetails origin={origin} address={params?.address} derivationPath={params?.derivationPath} />
           <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
-            This is a plain text signature — it does <strong>not</strong> authorize any transaction or transfer of funds.
+            This is a plain text signature (BIP-322) — it does <strong>not</strong> authorize any transaction or transfer of funds.
           </div>
         </div>
       )}

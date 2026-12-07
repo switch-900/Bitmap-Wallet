@@ -112,6 +112,33 @@ export type { CoinSelectionOptions, SpendSafety, SpendValidation } from './coinC
 // Signing
 export { signPsbtHd, previewSigning } from './hdSigner';
 export { signBip322Simple, verifyBip322Simple } from './bip322';
+
+// Message signing, public keys and asset proofs
+export {
+  ProviderError,
+  getCurrentPaymentAddress,
+  legacyAddressRecord,
+  resolveSigningAddress,
+  normalizeSignatureType,
+  signMessageForRecord,
+  verifyMessageSignature,
+  getPublicKeyForAddress,
+  validateChallenge,
+  validateInscriptionId,
+  buildAssetProofMessage,
+  findInscriptionHolder,
+  prepareAssetProof,
+  createAssetProof,
+  ASSET_PROOF_HEADER,
+} from './messageSigning';
+export type {
+  ResolveAddressOptions,
+  MessageSignature,
+  AssetProofFields,
+  InscriptionHolder,
+  PreparedAssetProof,
+  AssetProof,
+} from './messageSigning';
 export type { HdSigningResult, SigningPreview } from './hdSigner';
 
 // Asset Inspector

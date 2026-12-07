@@ -250,14 +250,14 @@ export class BaseWalletProvider {
   /**
    * Generic signMessage implementation
    */
-  async signMessage(msgOrOpts, type = 'ecdsa') {
+  async signMessage(msgOrOpts, options) {
     this.requireInstalled();
     this.requireConnected();
-    // Normalize: accept both signMessage("string") and signMessage({ message })
-    const message = typeof msgOrOpts === 'string' ? msgOrOpts : (msgOrOpts?.message ?? msgOrOpts?.msg ?? '');
+    // `options` is an optional type string ("bip322-simple") or { address, type }.
+    // No default type: BitmapWallet always signs BIP-322 and rejects an explicit "ecdsa".
 
     if (this.walletInstance.signMessage) {
-      return await this.walletInstance.signMessage(message, type);
+      return await this.walletInstance.signMessage(msgOrOpts, options);
     }
 
     throw new Error(`${this.name}: signMessage not implemented`);
