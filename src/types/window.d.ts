@@ -9,7 +9,8 @@ declare global {
     connect(scope?: string[]): Promise<boolean>;
     requestAccounts(): Promise<string[]>;
     getAddress(): Promise<string>;
-    getPublicKey(): Promise<string>;
+    /** Public key of the getAddress() address, or of `address` (must belong to this wallet). x-only hex for Taproot. */
+    getPublicKey(address?: string): Promise<string>;
     getAccounts(): Promise<string[]>;
     getBalance(): Promise<number>;
     getNetwork(): Promise<{ chain: string; network: 'mainnet' | 'testnet' }>;

@@ -18,6 +18,7 @@ import {
   getCurrentPaymentAddress,
   resolveSigningAddress,
   normalizeSignatureType,
+  getPublicKeyForAddress,
   type WalletState,
 } from './wallet';
 
@@ -651,8 +652,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
               respond({ error: { code: 4100, message: 'Unauthorized. Call connect() first.' } });
               break;
             }
-            const x = await storage.get<string>('currentXOnly');
-            respond({ result: x || '' });
+            // Public key of the address getAddress returns (or of params.address,
+            // which must belong to this wallet). x-only internal key for P2TR.
+            try {
+              const active = await getActiveAddressContext();
+              if (!active.address && !params?.address) { respond({ result: '' }); break; }
+              const x = getPublicKeyForAddress(active.state, {
+                requestedAddress: params?.address,
+                defaultAddress: active.address,
+                accountIndex: active.accountIndex,
+                network: active.network,
+                legacyPublicKey: await storage.get<string>('currentXOnly'),
+              });
+              respond({ result: x });
+            } catch (e: any) {
+              respond({ error: { code: e?.code ?? -32000, message: e?.message || 'getPublicKey failed' } });
+            }
             break;
           }
           case 'getAccounts': {

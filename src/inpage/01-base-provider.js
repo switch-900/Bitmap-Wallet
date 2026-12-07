@@ -188,13 +188,13 @@ export class BaseWalletProvider {
   /**
    * Generic getPublicKey implementation
    */
-  async getPublicKey() {
+  async getPublicKey(address) {
     this.requireInstalled();
     this.requireConnected();
 
     return await this.safeCall('getPublicKey', async () => {
       if (this.walletInstance.getPublicKey) {
-        return await this.walletInstance.getPublicKey();
+        return await this.walletInstance.getPublicKey(address);
       }
       throw new Error(`${this.name}: getPublicKey not implemented`);
     });

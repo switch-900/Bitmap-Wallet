@@ -200,7 +200,14 @@ class BitmapWalletProvider {
   getPaymentAddress(): Promise<string> { return this.request({ method: 'getPaymentAddress' }); }
   /** Get a separate address designated for receiving inscriptions/ordinals. */
   getOrdinalsAddress(): Promise<string> { return this.request({ method: 'getOrdinalsAddress' }); }
-  getPublicKey(): Promise<string> { return this.request({ method: 'getPublicKey' }); }
+  /**
+   * Public key of the address getAddress() returns (x-only hex for Taproot),
+   * or of `address` if given. `address` must belong to this wallet.
+   */
+  getPublicKey(address?: string | { address?: string }): Promise<string> {
+    const addr = typeof address === 'string' ? address : address?.address;
+    return this.request({ method: 'getPublicKey', params: addr ? { address: addr } : undefined });
+  }
   getAccounts(): Promise<string[]> { return this.request({ method: 'getAccounts' }); }
   getBalance(): Promise<number> { return this.request({ method: 'getBalance' }); }
   getNetwork(): Promise<{ chain: string; network: string }> { return this.request({ method: 'getNetwork' }); }

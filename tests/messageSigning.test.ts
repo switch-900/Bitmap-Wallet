@@ -1,6 +1,7 @@
 /**
- * Tests for signMessage: which address signs, and that the result is a
- * standard BIP-322 signature for exactly that address.
+ * Tests for signMessage and getPublicKey: which address signs, that the result
+ * is a standard BIP-322 signature for exactly that address, and that the public
+ * key returned belongs to the address getAddress returns.
  * (src/wallet/messageSigning.ts — the logic behind the provider method.)
  */
 
@@ -8,12 +9,14 @@ import '../src/utils/ecc';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { Verifier } = require('bip322-js');
 
+import * as bitcoin from 'bitcoinjs-lib';
 import { mnemonicToSeed } from '../src/utils/bitcoin';
 import { deriveAddress } from '../src/wallet/derivation';
 import { verifyBip322Simple } from '../src/wallet/bip322';
 import {
   ProviderError,
   getCurrentPaymentAddress,
+  getPublicKeyForAddress,
   normalizeSignatureType,
   resolveSigningAddress,
   signMessageForRecord,
@@ -169,5 +172,71 @@ describe('signMessageForRecord', () => {
 
   test('unknown scheme does not verify', () => {
     expect(verifyMessageSignature('ecdsa', 'm', addressAt(state, 'receive', 0), 'AAAA')).toBe(false);
+  });
+});
+
+describe('getPublicKey', () => {
+  function addressOfKey(xOnlyHex: string, network = bitcoin.networks.bitcoin): string {
+    return bitcoin.payments.p2tr({ internalPubkey: Buffer.from(xOnlyHex, 'hex'), network }).address!;
+  }
+
+  test('matches the address getAddress returns, before and after rotation', () => {
+    let previousKey = '';
+    for (const lastUsed of [0, 1, 3, 6]) {
+      markReceiveUsedThrough(state, lastUsed); // funds arrived; the wallet rotated forward
+      const current = getCurrentPaymentAddress(state)!;
+      expect(current).toBe(addressAt(state, 'receive', lastUsed));
+
+      const key = getPublicKeyForAddress(state, { defaultAddress: current });
+      expect(key).toMatch(/^[0-9a-f]{64}$/);
+      expect(addressOfKey(key)).toBe(current);
+      expect(key).toBe(deriveAddress(seed, 0, 0, lastUsed, 'mainnet').xOnlyPubKey.toString('hex'));
+      expect(key).not.toBe(previousKey);
+      previousKey = key;
+    }
+  });
+
+  test('a stale cached key is not returned after rotation', () => {
+    const staleKey = deriveAddress(seed, 0, 0, 0, 'mainnet').xOnlyPubKey.toString('hex');
+    markReceiveUsedThrough(state, 5);
+    const current = getCurrentPaymentAddress(state)!;
+    const key = getPublicKeyForAddress(state, { defaultAddress: current, legacyPublicKey: staleKey });
+    expect(key).not.toBe(staleKey);
+    expect(addressOfKey(key)).toBe(current);
+  });
+
+  test('when the ordinals address sits at lastUsedReceiveIndex, the key follows getAddress', () => {
+    markReceiveUsedThrough(state, 3);
+    const ordinals = addressAt(state, 'receive', 3);
+    const current = getCurrentPaymentAddress(state, ordinals)!;
+    expect(current).toBe(addressAt(state, 'receive', 2));
+    expect(addressOfKey(getPublicKeyForAddress(state, { defaultAddress: current }))).toBe(current);
+  });
+
+  test('optional address param: wallet addresses work, others are rejected', () => {
+    const chg = addressAt(state, 'change', 4);
+    expect(addressOfKey(getPublicKeyForAddress(state, { requestedAddress: chg, defaultAddress: addressAt(state, 'receive', 0) })))
+      .toBe(chg);
+    const foreign = deriveAddress(seed, 7, 0, 0, 'mainnet').address;
+    expect(() => getPublicKeyForAddress(state, { requestedAddress: foreign, defaultAddress: addressAt(state, 'receive', 0) }))
+      .toThrow(/does not belong to this wallet/);
+  });
+
+  test('the key is the one that signs: signature verifies against the key\'s address', () => {
+    markReceiveUsedThrough(state, 2);
+    const current = getCurrentPaymentAddress(state)!;
+    const key = getPublicKeyForAddress(state, { defaultAddress: current });
+    const { signature } = signMessageForRecord(seed, resolveSigningAddress(state, { defaultAddress: current }), 'm', 'mainnet');
+    expect(verifyBip322Simple('m', addressOfKey(key), signature)).toBe(true);
+  });
+
+  test('never-synced wallet: cached key is returned only if it matches the address', () => {
+    const d0 = deriveAddress(seed, 0, 0, 0, 'mainnet');
+    const k0 = d0.xOnlyPubKey.toString('hex');
+    const other = deriveAddress(seed, 0, 0, 1, 'mainnet').xOnlyPubKey.toString('hex');
+    expect(getPublicKeyForAddress(null, { defaultAddress: d0.address, legacyPublicKey: k0 })).toBe(k0);
+    expect(getPublicKeyForAddress(null, { defaultAddress: d0.address, legacyPublicKey: other })).toBe('');
+    expect(getPublicKeyForAddress(null, { defaultAddress: d0.address, legacyPublicKey: 'zz' })).toBe('');
+    expect(getPublicKeyForAddress(null, { defaultAddress: d0.address })).toBe('');
   });
 });

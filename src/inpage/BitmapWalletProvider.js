@@ -247,8 +247,9 @@ export class BitmapWalletProvider extends BaseWalletProvider {
     return this.address;
   }
 
-  async getPublicKey() {
-    if (this.walletInstance?.getPublicKey) return await this.walletInstance.getPublicKey();
+  async getPublicKey(address) {
+    // Key of the getAddress() address, or of `address` (must belong to this wallet)
+    if (this.walletInstance?.getPublicKey) return await this.walletInstance.getPublicKey(address);
     throw new Error('getPublicKey not available');
   }
 
