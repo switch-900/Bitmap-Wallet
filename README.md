@@ -1,3 +1,6 @@
+⚠️ WARNING: NOT READY FOR PRODUCTION - TESTING ONLY
+DO NOT TRUST WITH REAL FUNDS. THIS IS EXPERIMENTAL SOFTWARE IN ACTIVE DEVELOPMENT. 
+
 # BitmapWallet
 
 > **Security notice:** This is experimental wallet software.
