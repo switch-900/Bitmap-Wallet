@@ -1,7 +1,10 @@
 /**
- * wallet/derivation.ts — Deterministic HD key derivation for BIP86 Taproot
+ * wallet/derivation.ts — Deterministic HD key derivation
  *
- * Derivation path: m/86'/coinType'/accountIndex'/branchIndex/addressIndex
+ * Derivation path: m/purpose'/coinType'/accountIndex'/branchIndex/addressIndex
+ *
+ * - purpose comes from the address type's handler (wallet/scriptTypes/);
+ *   86 for Taproot (BIP86), the only type today
  *
  * - branchIndex 0 = external (receive) addresses
  * - branchIndex 1 = internal (change) addresses
@@ -15,7 +18,9 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import * as bip32 from 'bip32';
 import { ecc } from '../utils/ecc';
-import type { NetworkName, AddressRecord, DerivationInfo } from './types';
+import type { NetworkName, AddressRecord, DerivationInfo, ScriptType } from './types';
+import { DEFAULT_SCRIPT_TYPE } from './types';
+import { getHandler } from './scriptTypes';
 
 // ---------------------------------------------------------------------------
 // BIP32 factory (cached singleton)
@@ -41,52 +46,60 @@ export function getCoinType(network: NetworkName): number {
   return network === 'testnet' ? 1 : 0;
 }
 
+/**
+ * Account-level path for a script type: m/purpose'/coinType'/accountIndex'
+ */
+export function getAccountPath(
+  accountIndex: number,
+  network: NetworkName = 'mainnet',
+  scriptType: ScriptType = DEFAULT_SCRIPT_TYPE
+): string {
+  return `m/${getHandler(scriptType).purpose}'/${getCoinType(network)}'/${accountIndex}'`;
+}
+
 // ---------------------------------------------------------------------------
 // Single address derivation
 // ---------------------------------------------------------------------------
 
 export interface DerivedAddress {
   address: string;
+  scriptType: ScriptType;
+  /** Public key in the script type's native encoding (x-only for P2TR) */
   xOnlyPubKey: Buffer;
   scriptPubKey: Buffer;
   derivation: DerivationInfo;
 }
 
 /**
- * Derive a single Taproot address from a seed.
+ * Derive a single address from a seed.
  *
  * @param seed - BIP39 seed buffer
- * @param accountIndex - BIP86 account index (default 0)
+ * @param accountIndex - account index (default 0)
  * @param branchIndex - 0 for receive, 1 for change
  * @param addressIndex - sequential index within the branch
  * @param network - mainnet or testnet
+ * @param scriptType - address type (default P2TR)
  */
 export function deriveAddress(
   seed: Buffer,
   accountIndex: number,
   branchIndex: 0 | 1,
   addressIndex: number,
-  network: NetworkName = 'mainnet'
+  network: NetworkName = 'mainnet',
+  scriptType: ScriptType = DEFAULT_SCRIPT_TYPE
 ): DerivedAddress {
   const factory = getBip32Factory()!;
-  const root = factory.fromSeed(seed, getNetwork(network));
-  const coinType = getCoinType(network);
-  const path = `m/86'/${coinType}'/${accountIndex}'/${branchIndex}/${addressIndex}`;
-  const child = root.derivePath(path);
-
-  // Taproot requires the 32-byte x-only public key (drop the 0x02/0x03 prefix)
-  const xOnlyPubKey = child.publicKey.slice(1, 33);
   const net = getNetwork(network);
-  const p2tr = bitcoin.payments.p2tr({ internalPubkey: xOnlyPubKey, network: net });
-
-  if (!p2tr.address || !p2tr.output) {
-    throw new Error(`Failed to derive P2TR address at ${path}`);
-  }
+  const root = factory.fromSeed(seed, net);
+  const path = `${getAccountPath(accountIndex, network, scriptType)}/${branchIndex}/${addressIndex}`;
+  const child = root.derivePath(path);
+  const out = getHandler(scriptType).deriveOutput(child, net);
 
   return {
-    address: p2tr.address,
-    xOnlyPubKey,
-    scriptPubKey: p2tr.output,
+    address: out.address,
+    scriptType,
+    xOnlyPubKey: out.publicKey,
+    scriptPubKey: out.scriptPubKey,
     derivation: {
       accountIndex,
       branchIndex,
@@ -109,6 +122,7 @@ export function deriveAddress(
  * @param fromIndex - start index (inclusive)
  * @param toIndex - end index (inclusive)
  * @param network - mainnet or testnet
+ * @param scriptType - address type (default P2TR)
  * @returns Array of DerivedAddress objects
  */
 export function deriveAddressRange(
@@ -117,29 +131,25 @@ export function deriveAddressRange(
   branchIndex: 0 | 1,
   fromIndex: number,
   toIndex: number,
-  network: NetworkName = 'mainnet'
+  network: NetworkName = 'mainnet',
+  scriptType: ScriptType = DEFAULT_SCRIPT_TYPE
 ): DerivedAddress[] {
   const factory = getBip32Factory()!;
-  const root = factory.fromSeed(seed, getNetwork(network));
-  const coinType = getCoinType(network);
-  const basePath = `m/86'/${coinType}'/${accountIndex}'/${branchIndex}`;
-  const parentNode = root.derivePath(basePath);
   const net = getNetwork(network);
+  const root = factory.fromSeed(seed, net);
+  const basePath = `${getAccountPath(accountIndex, network, scriptType)}/${branchIndex}`;
+  const parentNode = root.derivePath(basePath);
+  const handler = getHandler(scriptType);
 
   const results: DerivedAddress[] = [];
   for (let i = fromIndex; i <= toIndex; i++) {
-    const child = parentNode.derive(i);
-    const xOnlyPubKey = child.publicKey.slice(1, 33);
-    const p2tr = bitcoin.payments.p2tr({ internalPubkey: xOnlyPubKey, network: net });
-
-    if (!p2tr.address || !p2tr.output) {
-      throw new Error(`Failed to derive P2TR address at ${basePath}/${i}`);
-    }
+    const out = handler.deriveOutput(parentNode.derive(i), net);
 
     results.push({
-      address: p2tr.address,
-      xOnlyPubKey,
-      scriptPubKey: p2tr.output,
+      address: out.address,
+      scriptType,
+      xOnlyPubKey: out.publicKey,
+      scriptPubKey: out.scriptPubKey,
       derivation: {
         accountIndex,
         branchIndex,
@@ -159,6 +169,7 @@ export function deriveAddressRange(
 export function toAddressRecord(derived: DerivedAddress): AddressRecord {
   return {
     address: derived.address,
+    scriptType: derived.scriptType,
     derivation: derived.derivation,
     scriptPubKey: derived.scriptPubKey.toString('hex'),
     xOnlyPubKey: derived.xOnlyPubKey.toString('hex'),
@@ -175,11 +186,13 @@ export function toAddressRecord(derived: DerivedAddress): AddressRecord {
 export interface DerivedKeypair {
   /** The BIP32 node (contains private key) */
   node: any;
-  /** 32-byte x-only public key */
+  /** Address type this keypair signs for */
+  scriptType: ScriptType;
+  /** Public key in the script type's native encoding (x-only for P2TR) */
   xOnlyPubKey: Buffer;
-  /** P2TR scriptPubKey */
+  /** scriptPubKey of the address */
   scriptPubKey: Buffer;
-  /** P2TR address */
+  /** The address */
   address: string;
   /** Derivation info */
   derivation: DerivationInfo;
@@ -197,27 +210,22 @@ export function deriveKeypair(
   accountIndex: number,
   branchIndex: 0 | 1,
   addressIndex: number,
-  network: NetworkName = 'mainnet'
+  network: NetworkName = 'mainnet',
+  scriptType: ScriptType = DEFAULT_SCRIPT_TYPE
 ): DerivedKeypair {
   const factory = getBip32Factory()!;
-  const root = factory.fromSeed(seed, getNetwork(network));
-  const coinType = getCoinType(network);
-  const path = `m/86'/${coinType}'/${accountIndex}'/${branchIndex}/${addressIndex}`;
-  const node = root.derivePath(path);
-
-  const xOnlyPubKey = node.publicKey.slice(1, 33);
   const net = getNetwork(network);
-  const p2tr = bitcoin.payments.p2tr({ internalPubkey: xOnlyPubKey, network: net });
-
-  if (!p2tr.address || !p2tr.output) {
-    throw new Error(`Failed to derive keypair at ${path}`);
-  }
+  const root = factory.fromSeed(seed, net);
+  const path = `${getAccountPath(accountIndex, network, scriptType)}/${branchIndex}/${addressIndex}`;
+  const node = root.derivePath(path);
+  const out = getHandler(scriptType).deriveOutput(node, net);
 
   return {
     node,
-    xOnlyPubKey,
-    scriptPubKey: p2tr.output,
-    address: p2tr.address,
+    scriptType,
+    xOnlyPubKey: out.publicKey,
+    scriptPubKey: out.scriptPubKey,
+    address: out.address,
     derivation: {
       accountIndex,
       branchIndex,
@@ -299,9 +307,7 @@ export function getMasterFingerprint(seed: Buffer, network: NetworkName = 'mainn
 export function getAccountXpub(seed: Buffer, accountIndex: number, network: NetworkName = 'mainnet'): string {
   const factory = getBip32Factory()!;
   const root = factory.fromSeed(seed, getNetwork(network));
-  const coinType = getCoinType(network);
-  const accountPath = `m/86'/${coinType}'/${accountIndex}'`;
-  const accountNode = root.derivePath(accountPath);
+  const accountNode = root.derivePath(getAccountPath(accountIndex, network, 'p2tr'));
   return accountNode.neutered().toBase58();
 }
 
@@ -321,7 +327,7 @@ export function getAccountDescriptors(
   const xpub = getAccountXpub(seed, accountIndex, network);
   const coinType = getCoinType(network);
 
-  const keyOrigin = `${fingerprint}/86'/${coinType}'/${accountIndex}'`;
+  const keyOrigin = `${fingerprint}/${getHandler('p2tr').purpose}'/${coinType}'/${accountIndex}'`;
 
   return {
     /** BIP386 receive descriptor: tr([origin]xpub/0/*) */

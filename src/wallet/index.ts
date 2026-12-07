@@ -30,6 +30,7 @@
 // Types
 export type {
   NetworkName,
+  ScriptType,
   AddressBranch,
   DerivationInfo,
   AddressRecord,
@@ -49,7 +50,17 @@ export type {
   AssetInspector,
 } from './types';
 
-export { DEFAULT_GAP_LIMIT, DEFAULT_DERIVATION_BASE, createEmptyWalletState } from './types';
+export {
+  DEFAULT_GAP_LIMIT,
+  DEFAULT_DERIVATION_BASE,
+  DEFAULT_SCRIPT_TYPE,
+  createEmptyWalletState,
+  normalizeAddressRecord,
+} from './types';
+
+// Address types
+export { getHandler, getAllHandlers, findHandlerForScript } from './scriptTypes';
+export type { ScriptTypeHandler, DerivedOutput, MessageScheme } from './scriptTypes';
 
 // Derivation
 export {

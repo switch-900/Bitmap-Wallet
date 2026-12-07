@@ -19,6 +19,16 @@ export type NetworkName = 'mainnet' | 'testnet';
 // Derivation
 // ---------------------------------------------------------------------------
 
+/**
+ * Address (output script) types the wallet can derive and sign for.
+ * Each one is implemented by a handler in wallet/scriptTypes/.
+ * Only Taproot key-path (BIP86) exists today.
+ */
+export type ScriptType = 'p2tr';
+
+/** Script type assumed for cached records written before the field existed. */
+export const DEFAULT_SCRIPT_TYPE: ScriptType = 'p2tr';
+
 /** Which chain branch an address belongs to */
 export type AddressBranch = 'receive' | 'change';
 
@@ -42,13 +52,19 @@ export interface DerivationInfo {
 // ---------------------------------------------------------------------------
 
 export interface AddressRecord {
-  /** The Taproot (bc1p...) address */
+  /** The address (bc1p... for P2TR) */
   address: string;
+  /** Which address type this is; selects the handler in wallet/scriptTypes/ */
+  scriptType: ScriptType;
   /** Derivation metadata */
   derivation: DerivationInfo;
-  /** The hex-encoded scriptPubKey (OP_1 <32-byte-xonly>) */
+  /** The hex-encoded scriptPubKey (P2TR: OP_1 <32-byte-xonly>) */
   scriptPubKey: string;
-  /** The 32-byte x-only public key (hex) for this address */
+  /**
+   * Public key (hex) in the script type's native encoding.
+   * For P2TR this is the 32-byte x-only internal key. The field keeps its
+   * original name so existing cached records stay readable.
+   */
   xOnlyPubKey: string;
   /** Whether this address has been seen on-chain (has or had any transaction) */
   used: boolean;
@@ -56,6 +72,17 @@ export interface AddressRecord {
   lastSeenHeight: number;
   /** Branch shorthand */
   branch: AddressBranch;
+}
+
+/**
+ * Read an address record from the cache. Records written before `scriptType`
+ * existed are P2TR, so the missing field is filled in rather than forcing a resync.
+ */
+export function normalizeAddressRecord(record: AddressRecord): AddressRecord {
+  if (record && !record.scriptType) {
+    return { ...record, scriptType: DEFAULT_SCRIPT_TYPE };
+  }
+  return record;
 }
 
 // ---------------------------------------------------------------------------

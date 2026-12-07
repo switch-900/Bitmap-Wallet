@@ -6,7 +6,7 @@
  * 2. Matches it to a wallet address via the wallet state cache
  * 3. Finds the derivation path for that address
  * 4. Derives the correct private key from the seed
- * 5. Signs the input with the correct derived key
+ * 5. Signs the input through the address type's handler (wallet/scriptTypes/)
  *
  * This is the critical module that ensures multi-address signing works correctly.
  * Each PSBT input can potentially come from a different derived address,
@@ -23,7 +23,8 @@ import * as bip32 from 'bip32';
 import { ecc } from '../utils/ecc';
 import { deriveKeypair } from './derivation';
 import type { NetworkName, WalletState, AddressRecord } from './types';
-import { detectInputTypeFromScript } from '../utils/psbt/types';
+import { DEFAULT_SCRIPT_TYPE } from './types';
+import { getHandler, findHandlerForScript } from './scriptTypes';
 
 // ---------------------------------------------------------------------------
 // BIP32 factory
@@ -35,33 +36,6 @@ function getBip32Factory() {
     _bip32Factory = (bip32 as any).BIP32Factory(ecc);
   }
   return _bip32Factory;
-}
-
-// ---------------------------------------------------------------------------
-// Taproot tweak (same as existing psbt/keys.ts)
-// ---------------------------------------------------------------------------
-
-function tapTweakHash(pubKey: Buffer, h?: Buffer): Buffer {
-  return bitcoin.crypto.taggedHash('TapTweak', h ? Buffer.concat([pubKey, h]) : pubKey);
-}
-
-function tweakSignerFromNode(signerNode: any, tweak?: Buffer): any {
-  if (!signerNode.privateKey) throw new Error('Private key required for signing');
-  const privateKey: Buffer = signerNode.privateKey as Buffer;
-  const xOnlyPubkey: Buffer = signerNode.publicKey.slice(1, 33);
-
-  let privKey = privateKey;
-  if (signerNode.publicKey[0] === 3) {
-    const negated = ecc.privateNegate(privateKey);
-    if (!negated) throw new Error('Failed to negate private key');
-    privKey = Buffer.from(negated);
-  }
-
-  const t = tapTweakHash(xOnlyPubkey, tweak);
-  const tweaked = ecc.privateAdd(privKey, t);
-  if (!tweaked) throw new Error('Invalid tweaked private key');
-
-  return getBip32Factory()!.fromPrivateKey(Buffer.from(tweaked), Buffer.alloc(32));
 }
 
 // ---------------------------------------------------------------------------
@@ -112,7 +86,7 @@ export interface HdSigningResult {
  * 1. Extract the witnessUtxo scriptPubKey
  * 2. Look up which wallet address this script belongs to
  * 3. If found, derive the correct signing key from the seed
- * 4. Apply Taproot tweak and sign
+ * 4. Sign with the handler for the address's script type
  *
  * Inputs that don't belong to the wallet are silently skipped
  * (they may belong to a counterparty in a multi-sig or CoinJoin).
@@ -137,8 +111,8 @@ export function signPsbtHd(
       continue;
     }
 
-    // Only handle P2TR inputs (Taproot)
-    if (detectInputTypeFromScript(ws) !== 'p2tr') {
+    // Only handle inputs of an address type the wallet supports (P2TR today)
+    if (!findHandlerForScript(ws)) {
       inputDetails.push({ index: i, signed: false, ownedByWallet: false, error: 'Not a P2TR input' });
       continue;
     }
@@ -161,27 +135,18 @@ export function signPsbtHd(
 
     // We own this input — derive the signing key
     try {
+      const scriptType = addrRecord.scriptType ?? DEFAULT_SCRIPT_TYPE;
       const kp = deriveKeypair(
         seed,
         addrRecord.derivation.accountIndex,
         addrRecord.derivation.branchIndex,
         addrRecord.derivation.addressIndex,
-        network
+        network,
+        scriptType
       );
 
-      // Set tapInternalKey if not already present
-      const xOnly = Buffer.from(kp.xOnlyPubKey);
-      if (!inp.tapInternalKey) {
-        try { psbt.updateInput(i, { tapInternalKey: xOnly }); } catch {}
-      }
-
-      // Apply Taproot tweak and sign
-      const tweak: Buffer | undefined = Buffer.isBuffer(inp?.tapMerkleRoot) ? inp.tapMerkleRoot : undefined;
-      const signer = tweakSignerFromNode(kp.node, tweak);
-      const sighashTypes: number[] | undefined =
-        typeof inp?.sighashType === 'number' ? [inp.sighashType] : undefined;
-
-      psbt.signTaprootInput(i, signer as any, undefined, sighashTypes);
+      // The handler applies whatever the address type needs (P2TR: tweak) and signs
+      getHandler(scriptType).signPsbtInput(psbt, i, kp.node);
       signed++;
 
       inputDetails.push({
@@ -220,6 +185,10 @@ function trySignViaBip32Derivation(
   const factory = getBip32Factory()!;
   const root = factory.fromSeed(seed, network === 'testnet' ? bitcoin.networks.testnet : bitcoin.networks.bitcoin);
 
+  // The derivation hint does not name an address type; take it from the prevout script
+  const handler = findHandlerForScript(inp?.witnessUtxo?.script);
+  if (!handler) return false;
+
   const tbd: Array<any> = Array.isArray(inp?.tapBip32Derivation) ? inp.tapBip32Derivation : [];
   for (const d of tbd) {
     const path: string | undefined = typeof d?.path === 'string' ? d.path : undefined;
@@ -227,19 +196,7 @@ function trySignViaBip32Derivation(
 
     try {
       const node = root.derivePath(path);
-      const xOnly = node.publicKey.slice(1, 33);
-
-      // Check if this key matches the input's expected internal key
-      if (!inp.tapInternalKey) {
-        try { psbt.updateInput(inputIndex, { tapInternalKey: xOnly }); } catch {}
-      }
-
-      const tweak: Buffer | undefined = Buffer.isBuffer(inp?.tapMerkleRoot) ? inp.tapMerkleRoot : undefined;
-      const signer = tweakSignerFromNode(node, tweak);
-      const sighashTypes: number[] | undefined =
-        typeof inp?.sighashType === 'number' ? [inp.sighashType] : undefined;
-
-      psbt.signTaprootInput(inputIndex, signer as any, undefined, sighashTypes);
+      handler.signPsbtInput(psbt, inputIndex, node);
       return true;
     } catch {
       // Try next derivation hint
@@ -288,7 +245,7 @@ export function previewSigning(
     const inp: any = inputs[i] || {};
     const ws: Buffer | undefined = inp?.witnessUtxo?.script;
 
-    if (!ws || detectInputTypeFromScript(ws) !== 'p2tr') {
+    if (!ws || !findHandlerForScript(ws)) {
       previewInputs.push({ index: i, ownedByWallet: false });
       continue;
     }

@@ -19,7 +19,7 @@ import type {
   AssetRecord,
   NetworkName,
 } from './types';
-import { createEmptyWalletState } from './types';
+import { createEmptyWalletState, normalizeAddressRecord } from './types';
 
 // ---------------------------------------------------------------------------
 // Storage key constants
@@ -141,9 +141,15 @@ export const walletStore = {
       // IndexedDB may not be available in all contexts
     }
 
+    // Records cached before `scriptType` existed are read as P2TR
+    const addresses: Record<string, AddressRecord> = {};
+    for (const [addr, record] of Object.entries(cached.addresses || {})) {
+      addresses[addr] = normalizeAddressRecord(record);
+    }
+
     return {
       meta: cached.meta,
-      addresses: cached.addresses || {},
+      addresses,
       utxos: cached.utxos || {},
       assets,
     };
